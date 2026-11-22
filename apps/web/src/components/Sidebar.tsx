@@ -1200,11 +1200,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     (item) => item.value,
     projectScopeMenuState.open,
   );
-  const selectedProjectScopeItem =
-    projectScopeKeys.length > 1
-      ? null
-      : (projectScopeItems.find((item) => item.value === (projectScopeKeys[0] ?? "all")) ??
-        projectScopeItems[0]!);
+  const selectedProjectScopeItems = projectScopeItems.filter((item) =>
+    item.value === "all" ? projectScopeKeys.length === 0 : projectScopeKeys.includes(item.value),
+  );
   const filteredProjectScopeItems = filterSidebarProjectScopeItems({
     items: projectScopeItems,
     query: projectScopeMenuState.query,
@@ -3062,6 +3060,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               hasProjects={projectGroups.length > 0}
               projectScope={
                 <Combobox
+                  multiple
                   items={projectScopeItems}
                   filteredItems={filteredProjectScopeItems}
                   autoHighlight
@@ -3076,24 +3075,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   onItemHighlighted={(item) => {
                     highlightedProjectScopeKeyRef.current = item?.value ?? null;
                   }}
-                  value={selectedProjectScopeItem}
-                  onValueChange={(item, eventDetails) => {
-                    if (suppressNextScopeChangeRef.current) {
-                      suppressNextScopeChangeRef.current = false;
+                  inputValue={projectScopeMenuState.query}
+                  onInputValueChange={(query, eventDetails) => {
+                    if (eventDetails.isItemPress) {
+                      eventDetails.cancel();
                       return;
                     }
-                    if (!item) return;
-                    if (item.value === "all") {
-                      setProjectScopeKeys([]);
-                    } else if (
-                      eventDetails.event instanceof MouseEvent &&
-                      eventDetails.event.shiftKey
-                    ) {
-                      // Canceling skips Base UI's commit, which would freeze the search query, and its close.
+                    dispatchProjectScopeMenu({ type: "query-changed", query });
+                  }}
+                  value={selectedProjectScopeItems}
+                  onValueChange={(items, eventDetails) => {
+                    if (suppressNextScopeChangeRef.current) {
+                      suppressNextScopeChangeRef.current = false;
                       eventDetails.cancel();
-                      toggleProjectScopeKey(item.value);
+                      return;
+                    }
+                    if (projectScopeKeys.length > 0 && items.some((item) => item.value === "all")) {
+                      setProjectScopeKeys([]);
                     } else {
-                      setProjectScopeKeys([item.value]);
+                      setProjectScopeKeys(
+                        items.flatMap(({ value }) => (value === "all" ? [] : [value])),
+                      );
                     }
                   }}
                 >
@@ -3145,7 +3147,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     <ComboboxSearchInput
                       aria-label={gt("Search projects")}
                       placeholder={gt("Search projects...")}
-                      value={projectScopeMenuState.query}
                       onKeyDown={(event) => {
                         if (
                           event.defaultPrevented ||
@@ -3182,17 +3183,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         }
                         if (project) handleProjectSettings(event, project);
                       }}
-                      onChange={(event) =>
-                        dispatchProjectScopeMenu({
-                          type: "query-changed",
-                          query: event.target.value,
-                        })
-                      }
                     />
                     <ComboboxEmpty>
                       <T>No matching projects.</T>
                     </ComboboxEmpty>
-                    <ComboboxList aria-multiselectable>
+                    <ComboboxList>
                       {(item: (typeof projectScopeItems)[number]) => {
                         const project = projectGroupByScopeKey.get(item.value) ?? null;
                         const isSelected = project
@@ -3202,10 +3197,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           <ComboboxItem
                             key={item.value}
                             hideIndicator
+                            selectedFill={false}
                             value={item}
-                            aria-selected={isSelected}
-                            // The icon badge marks selection; Base UI's single value would shade one row.
-                            data-selected={undefined}
                             onContextMenu={(event) => {
                               if (project) handleProjectSettings(event, project);
                             }}

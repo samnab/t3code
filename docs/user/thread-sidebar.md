@@ -223,6 +223,10 @@ The linked pull request participates in automatic settlement.
 
 ## Find and reference work
 
+On web and desktop, open **Filter threads by project** in the sidebar and select
+the projects you want to see. The picker stays open as you select or deselect
+projects. Choose **All projects** to reset the filter.
+
 On web and desktop, open the command palette with `Cmd/Ctrl+K` to search threads
 across connected environments by title, branch, pull request, or project.
 Threads you open often or recently rank higher, and for three weeks the thread
