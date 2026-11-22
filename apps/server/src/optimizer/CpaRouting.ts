@@ -19,7 +19,7 @@ import {
  */
 export interface CpaRoutingTarget {
   readonly url: string;
-  /** Written into Claude's `apiKeyHelper` shell command as-is, so `~` still expands. */
+  /** Identifies the `apiKeyHelper` older CPA routing wrote, which disables claude.ai connectors. */
   readonly clientKeyPath: string;
   /** The same key file with `~` expanded, for Codex's argv-style auth command. */
   readonly clientKeyFile: string;
@@ -37,9 +37,7 @@ const decodeClaudeCpaSettings = Schema.decodeUnknownOption(
 export function claudeSettingsRouteThroughCpa(contents: string, cpaUrl: string): boolean {
   const decoded = decodeClaudeCpaSettings(parse(contents));
   return (
-    Option.isSome(decoded) &&
-    (decoded.value.apiKeyHelper?.trim() ?? "") !== "" &&
-    isCpaUrl(decoded.value.env?.ANTHROPIC_BASE_URL, "claudeAgent", cpaUrl)
+    Option.isSome(decoded) && isCpaUrl(decoded.value.env?.ANTHROPIC_BASE_URL, "claudeAgent", cpaUrl)
   );
 }
 
@@ -69,11 +67,17 @@ export function setClaudeSettingsCpaRouting(
       ? applyEdits(text, modify(text, [...path], undefined, { formattingOptions }))
       : text;
   };
+  const removeCpaHelper = (text: string) => {
+    const decoded = decodeClaudeCpaSettings(parse(text));
+    return Option.isSome(decoded) &&
+      decoded.value.apiKeyHelper?.trim() === `cat ${target.clientKeyPath}`
+      ? remove(text, ["apiKeyHelper"])
+      : text;
+  };
   if (enabled) {
-    const withHelper = edit(base, ["apiKeyHelper"], `cat ${target.clientKeyPath}`);
-    return edit(withHelper, ["env", "ANTHROPIC_BASE_URL"], target.url);
+    return edit(removeCpaHelper(base), ["env", "ANTHROPIC_BASE_URL"], target.url);
   }
-  const withoutKeys = remove(remove(contents, ["apiKeyHelper"]), ["env", "ANTHROPIC_BASE_URL"]);
+  const withoutKeys = remove(removeCpaHelper(contents), ["env", "ANTHROPIC_BASE_URL"]);
   const tree = parseTree(withoutKeys);
   const env = tree === undefined ? undefined : findNodeAtLocation(tree, ["env"]);
   return env?.type === "object" && (env.children?.length ?? 0) === 0

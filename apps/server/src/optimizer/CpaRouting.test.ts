@@ -20,7 +20,6 @@ const claudeOn = `{
   },
   // comments survive
   "model": "opus",
-  "apiKeyHelper": "cat ~/.config/cpa/key",
   "env": {
     "ANTHROPIC_BASE_URL": "http://127.0.0.1:8317"
   }
@@ -56,7 +55,6 @@ describe("Claude settings CPA routing", () => {
     expect(claudeSettingsRouteThroughCpa(claudeOn, target.url)).toBe(true);
     const off = setClaudeSettingsCpaRouting(claudeOn, false, target);
     expect(claudeSettingsRouteThroughCpa(off, target.url)).toBe(false);
-    expect(off).not.toContain("apiKeyHelper");
     expect(off).not.toContain('"env"');
     expect(off).toContain("// comments survive");
     expect(setClaudeSettingsCpaRouting(off, false, target)).toBe(off);
@@ -70,6 +68,20 @@ describe("Claude settings CPA routing", () => {
     expect(claudeSettingsRouteThroughCpa(on, target.url)).toBe(true);
     expect(on).toContain('"FOO": "1"');
     expect(setClaudeSettingsCpaRouting(on, false, target)).toBe(claudeOffWithOtherEnv);
+  });
+
+  it("drops only CPA's own key helper, which would disable claude.ai connectors", () => {
+    const legacy = claudeOn.replace(
+      '"env": {',
+      '"apiKeyHelper": "cat ~/.config/cpa/key",\n  "env": {',
+    );
+    expect(claudeSettingsRouteThroughCpa(legacy, target.url)).toBe(true);
+    expect(setClaudeSettingsCpaRouting(legacy, true, target)).toBe(claudeOn);
+    expect(setClaudeSettingsCpaRouting(legacy, false, target)).not.toContain("apiKeyHelper");
+
+    const custom = claudeOn.replace('"env": {', '"apiKeyHelper": "my-helper",\n  "env": {');
+    expect(setClaudeSettingsCpaRouting(custom, true, target)).toBe(custom);
+    expect(setClaudeSettingsCpaRouting(custom, false, target)).toContain('"my-helper"');
   });
 
   it("creates a routed file from nothing and leaves a missing file alone when off", () => {
