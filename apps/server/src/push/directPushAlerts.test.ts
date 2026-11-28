@@ -31,7 +31,8 @@ describe("decideDirectPushAlert", () => {
         phase !== null &&
         ((attention.includes(phase) &&
           (previousPhase === null || !attention.includes(previousPhase))) ||
-          (terminal.includes(phase) && previousPhase !== null && !terminal.includes(previousPhase)))
+          (terminal.includes(phase) &&
+            (previousPhase === null || !terminal.includes(previousPhase))))
           ? alert
           : null,
     })),

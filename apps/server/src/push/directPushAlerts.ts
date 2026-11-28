@@ -31,8 +31,8 @@ export function decideDirectPushAlert(input: {
     isAttention(state.phase) && !isAttention(previousPhase) && updatedAtMs >= startedAtMs;
   const finished =
     isTerminal(state.phase) &&
-    previousPhase !== null &&
     !isTerminal(previousPhase) &&
+    (previousPhase !== null || updatedAtMs >= startedAtMs) &&
     nowMs - updatedAtMs <= terminalFreshnessMs;
   if (!needsAttention && !finished) return null;
   return {

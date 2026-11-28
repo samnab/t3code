@@ -92,7 +92,9 @@ export class DirectPushFailure extends Schema.TaggedError<DirectPushFailure>()(
       case "not_configured":
         return "Direct push is not configured. Run t3 push configure first.";
       case "delivery_failed":
-        return "APNs delivery failed.";
+        return this.cause instanceof Error
+          ? `APNs delivery failed: ${this.cause.message}`
+          : "APNs delivery failed.";
     }
   }
 }
@@ -246,7 +248,9 @@ const make = Effect.fn("DirectPush.make")(function* (sendApns: SendApns) {
     const devices = yield* readDevices();
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     yield* writeDevices([
-      ...devices.filter((device) => device.deviceId !== input.deviceId),
+      ...devices.filter(
+        (device) => device.deviceId !== input.deviceId && device.pushToken !== pushToken,
+      ),
       { ...input, pushToken, updatedAt },
     ]);
     return { configured };
@@ -284,7 +288,7 @@ const make = Effect.fn("DirectPush.make")(function* (sendApns: SendApns) {
     const { device, credentials, alert, nowMs } = input;
     const response = yield* Effect.tryPromise({
       try: (signal) => sendApns({ credentials, alert, nowMs, token: device.pushToken, signal }),
-      catch: () => new DirectPushFailure({ reason: "delivery_failed" }),
+      catch: (cause) => new DirectPushFailure({ reason: "delivery_failed", cause }),
     });
     if (
       (response.status === 410 && response.reason === "Unregistered") ||
@@ -300,7 +304,13 @@ const make = Effect.fn("DirectPush.make")(function* (sendApns: SendApns) {
     state,
   }) {
     if (state === null) {
-      observedPhases.delete(threadId);
+      // Keep a finished phase so a later republish of the same finish does not alert again.
+      if (
+        observedPhases.get(threadId)?.phase !== "completed" &&
+        observedPhases.get(threadId)?.phase !== "failed"
+      ) {
+        observedPhases.delete(threadId);
+      }
       return;
     }
     const observed = observedPhases.get(threadId);
@@ -448,7 +458,9 @@ const make = Effect.fn("DirectPush.make")(function* (sendApns: SendApns) {
                 DirectPushFailure: (error) =>
                   Effect.succeed(
                     skipped(
-                      error.reason === "delivery_failed" ? "RequestFailed" : "StoreUpdateFailed",
+                      error.reason === "delivery_failed"
+                        ? `RequestFailed: ${error.message}`
+                        : "StoreUpdateFailed",
                     ),
                   ),
               }),
