@@ -1444,6 +1444,16 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.completionNotificationsBulkOff,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    registerPushDevice: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:push-register-device",
+      tag: WS_METHODS.pushRegisterDevice,
+      concurrency: { mode: "latest", key: ({ environmentId }) => environmentId },
+    }),
+    unregisterPushDevice: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:push-unregister-device",
+      tag: WS_METHODS.pushUnregisterDevice,
+      concurrency: { mode: "latest", key: ({ environmentId }) => environmentId },
+    }),
     runStorageCleanup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:run-storage-cleanup",
       tag: WS_METHODS.serverRunStorageCleanup,
