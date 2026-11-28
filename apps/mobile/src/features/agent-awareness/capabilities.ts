@@ -7,3 +7,8 @@ export function supportsAgentAwarenessPush() {
     ? supportsAndroidAgentNotifications()
     : Platform.OS === "ios" && Constants.expoConfig?.extra?.iosPersonalTeamBuild !== true;
 }
+
+/** The environment sends APNs itself, so this works without T3 Connect. */
+export function supportsDirectPush() {
+  return Platform.OS === "ios" && Constants.expoConfig?.extra?.directPush === true;
+}
