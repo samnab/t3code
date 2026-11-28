@@ -34,7 +34,11 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { supportsAgentAwarenessPush } from "../agent-awareness/capabilities";
+import { supportsAgentAwarenessPush, supportsDirectPush } from "../agent-awareness/capabilities";
+import {
+  getDirectPushRegistrationStatuses,
+  subscribeDirectPushRegistrationStatuses,
+} from "../agent-awareness/directPushRegistration";
 import {
   openAndroidLiveUpdateSettings,
   supportsAndroidLiveUpdateSettings,
@@ -61,6 +65,8 @@ import { hasCloudPublicConfig, resolveRelayClerkTokenOptions } from "../cloud/pu
 import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import { runtime } from "../../lib/runtime";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { useEnvironments } from "../../state/environments";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
@@ -190,6 +196,7 @@ function useNotificationsReady(): boolean {
 export function SettingsNotificationsRouteScreen() {
   const gt = useGT();
   if (!hasCloudPublicConfig()) {
+    if (supportsDirectPush()) return <DirectPushSettingsNotificationsRouteScreen />;
     return (
       <SettingsScreen title={gt("Notifications")}>
         <ScrollView
@@ -205,6 +212,84 @@ export function SettingsNotificationsRouteScreen() {
   }
 
   return <ConfiguredSettingsNotificationsRouteScreen />;
+}
+
+function DirectPushSettingsNotificationsRouteScreen() {
+  const gt = useGT();
+  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const { environments } = useEnvironments();
+  const savePreferences = useAtomCommand(saveMobilePreferences);
+  const statuses = useSyncExternalStore(
+    subscribeDirectPushRegistrationStatuses,
+    getDirectPushRegistrationStatuses,
+  );
+  const enabled =
+    AsyncResult.isSuccess(preferencesResult) && preferencesResult.value.directPushEnabled === true;
+
+  const setEnabled = async (next: boolean) => {
+    if (next) {
+      const permission = await settleAsyncResult(() =>
+        runtime.runPromiseExit(requestAgentNotificationPermission),
+      );
+      if (permission._tag === "Failure" || permission.value.type !== "granted") {
+        Dialog.alert(
+          gt("Notifications disabled"),
+          gt("Notifications were denied for this app. Open Settings to enable them."),
+          [
+            { text: gt("Cancel"), style: "cancel" },
+            { text: gt("Open Settings"), onPress: () => void Linking.openSettings() },
+          ],
+        );
+        return;
+      }
+    }
+    void savePreferences({ directPushEnabled: next });
+  };
+
+  const statusLine = (environment: (typeof environments)[number]) => {
+    const name = { environment: environment.label };
+    if (environment.connection.phase !== "connected") return gt("{environment}: offline", name);
+    if (environment.serverConfig?.environment.capabilities.directPush !== true) {
+      return gt("{environment}: not supported by this environment", name);
+    }
+    const status = statuses.get(environment.environmentId);
+    if (status === "registered") return gt("{environment}: registered", name);
+    if (status === "unconfigured") {
+      return gt("{environment}: no push key on this environment", name);
+    }
+    return gt("{environment}: not registered yet", name);
+  };
+
+  return (
+    <SettingsScreen title={gt("Notifications")}>
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        className="flex-1"
+        contentContainerClassName="gap-6 px-5 pt-4"
+      >
+        <SettingsSection title={gt("Agent activity")}>
+          <SettingsSwitchRow
+            icon="bell.badge"
+            label={gt("Device Notifications")}
+            subtitle={gt("Sent to this device by each connected environment")}
+            disabled={!AsyncResult.isSuccess(preferencesResult)}
+            value={enabled}
+            onValueChange={(next) => void setEnabled(next)}
+          />
+          {enabled
+            ? environments.map((environment) => (
+                <Text
+                  key={environment.environmentId}
+                  className="px-4 py-3 text-sm text-foreground-muted"
+                >
+                  {statusLine(environment)}
+                </Text>
+              ))
+            : null}
+        </SettingsSection>
+      </ScrollView>
+    </SettingsScreen>
+  );
 }
 
 function ConfiguredSettingsNotificationsRouteScreen() {
