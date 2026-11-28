@@ -87,6 +87,9 @@ const fakeCpa = () => {
           Response.json({ files: [{ id: "claude.json", auth_index: "c", provider: "claude" }] }),
         );
       }
+      // The optional per-account model list; an older hub without it answers 404.
+      if (path === "/v0/management/auth-files/models")
+        return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }));
       expect(path).toBe("/v0/management/api-call");
       const call = decodeApiCall(
         request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "",

@@ -6,8 +6,8 @@ import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { migrationManifest, runMigrations } from "./Migrations.ts";
-import DesktopPairingMigration from "./Migrations/103_AuthDesktopPairingSessionTtl.ts";
-import RealtimeVoiceHistoryResumeMigration from "./Migrations/104_RealtimeVoiceHistoryResume.ts";
+import DesktopPairingMigration from "./Migrations/120_AuthDesktopPairingSessionTtl.ts";
+import RealtimeVoiceHistoryResumeMigration from "./Migrations/121_RealtimeVoiceHistoryResume.ts";
 import { reconcileForkMigrationLedger } from "./reconcileForkMigrationLedger.ts";
 
 const forkHistory = [
@@ -394,7 +394,7 @@ describe("desktop pairing backport upgrade", () => {
           "ScheduledTaskWebhooks",
         );
         assert.strictEqual(
-          history.find((row) => row.migration_id === 103)?.name,
+          history.find((row) => row.migration_id === 120)?.name,
           "AuthDesktopPairingSessionTtl",
         );
         assert.strictEqual(history.length, migrationManifest.length);
@@ -452,8 +452,25 @@ const forkRenumberTail = [
   [100, "TurnStartReadIndexes"],
   [101, "DelegatedTaskReadIndexes"],
   [102, "ThreadItemCounts"],
-  [103, "AuthDesktopPairingSessionTtl"],
-  [104, "RealtimeVoiceHistoryResume"],
+  [103, "IssueTrackerAdditionalScopes"],
+  [104, "ProjectionProjectsTrackedFolders"],
+  [105, "TaskFolders"],
+  [106, "WorktreePathKeyIndex"],
+  [107, "DeferredSlashCommandIndex"],
+  [108, "AgentFeedback"],
+  [109, "IssueTrackerAccounts"],
+  [110, "Workflows"],
+  [111, "SupersededRunAttemptIndex"],
+  [112, "LayoutCommandApprovals"],
+  [113, "WorkflowSkippedRuns"],
+  [114, "WorkflowRunIndexes"],
+  [115, "WorkflowRunTags"],
+  [116, "ForkHistoryMembership"],
+  [117, "WorkflowMailSender"],
+  [118, "WorkflowPools"],
+  [119, "WorkflowRunSubject"],
+  [120, "AuthDesktopPairingSessionTtl"],
+  [121, "RealtimeVoiceHistoryResume"],
 ];
 
 const readRenumberTail = Effect.map(readHistory, (history) =>
@@ -479,6 +496,7 @@ const assertUpstreamSchema = Effect.gen(function* () {
   assert.isTrue(yield* hasColumn("auth_pairing_links", "connect_denied"));
   assert.isTrue(yield* hasColumn("auth_pairing_links", "desktop_session_ttl_days"));
   assert.isTrue(yield* hasColumn("issue_tracker_bindings", "scope"));
+  assert.isTrue(yield* hasColumn("projection_projects", "tracked_folders_json"));
   const indexes = yield* sql`
     SELECT name FROM sqlite_master
     WHERE type = 'index' AND name IN (
@@ -507,6 +525,7 @@ describe("fork migration renumber", () => {
     [92, 93, 94],
     [96, 97, 98],
     [98, 99, 100],
+    [102, 103, 104],
   ] as const)(
     "reruns fork migrations recorded after upstream migration %i",
     ([throughId, pairingId, voiceId]) =>
@@ -549,16 +568,16 @@ describe("fork migration renumber", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("adds only the fork migrations to an upstream database at 102", () =>
+  it.effect("adds only the fork migrations to an upstream database at 119", () =>
     Effect.gen(function* () {
-      yield* runMigrations({ toMigrationInclusive: 102 });
+      yield* runMigrations({ toMigrationInclusive: 119 });
       const before = yield* readHistory;
       const executed = yield* runMigrations();
       assert.deepStrictEqual(
         executed.map(([id, name]) => [id, name]),
         [
-          [103, "AuthDesktopPairingSessionTtl"],
-          [104, "RealtimeVoiceHistoryResume"],
+          [120, "AuthDesktopPairingSessionTtl"],
+          [121, "RealtimeVoiceHistoryResume"],
         ],
       );
       assert.deepStrictEqual((yield* readHistory).slice(0, before.length), before);

@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -33,7 +34,7 @@ const adapter = {
 const layerDatabase = SqlitePersistence.layerMemory;
 const layerTest = Layer.mergeAll(
   layerDatabase,
-  ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+  ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
   ProviderReplayHarness.layerWithRegistry(
     { name: "dispatch-mode-limit" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
@@ -188,7 +189,10 @@ it.layer(layerTest)("DispatchModeLimit", (it) => {
 const layerPolicyDatabase = SqlitePersistence.layerMemory;
 const layerWithCeiling = Layer.mergeAll(
   layerPolicyDatabase,
-  ProjectionStore.layer.pipe(Layer.provide(layerPolicyDatabase)),
+  ProjectionStore.layer.pipe(
+    Layer.provide(NodeCrypto.layerDigest),
+    Layer.provide(layerPolicyDatabase),
+  ),
   ProviderReplayHarness.layerWithRegistry(
     { name: "runtime-mode-ceiling" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),

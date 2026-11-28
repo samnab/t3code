@@ -8,6 +8,7 @@ import {
   EnvironmentConnectReachabilityCause,
   ExecutionEnvironmentDescriptor,
   IdleCompactionMode,
+  HostPressureLevel,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   ProviderDriverKind,
@@ -24,6 +25,7 @@ import { Tool, Toolkit } from "effect/ai";
 import * as CloudLink from "../../../cloud/CloudLink.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as Keybindings from "../../../keybindings.ts";
+import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -113,12 +115,29 @@ const shared = {
     Settings.ServerSettingsService,
     ThreadCommandExecutor.ThreadCommandExecutor,
     CloudLink.CloudLink,
+    HostResources.HostResources,
   ],
 };
+const Machine = Schema.Struct({
+  pressure: Schema.Struct({
+    memory: HostPressureLevel,
+    cpu: HostPressureLevel,
+    io: HostPressureLevel,
+    disk: HostPressureLevel,
+  }).annotate({
+    description:
+      "Whether work here is stalling, by cause. `none` is fine even when busy; `elevated` slows agents; `severe` stalls or fails them.",
+  }),
+  cpuCount: Schema.Number,
+  cpuUsedPercent: Schema.NullOr(Schema.Number),
+  memoryAvailableGb: Schema.Number,
+  memoryTotalGb: Schema.Number,
+  diskFreeGb: Schema.NullOr(Schema.Number),
+});
 const EnvironmentReadTool = Tool.make("t3_environment_read", {
   ...shared,
   description:
-    "Read this server's identity and preferences. Providers and models: `orchestrator_capabilities`. Completion audio defaults apply to future top-level threads; Sound needs a web/desktop client. Also model `favorites`/`providerModelPreferences`, `idleCompaction`, `providerInstances`, and `connect` (null if unknown; Connect changes stay in Settings).",
+    "Read this server's identity, preferences and current machine load. To pick the least loaded machine, read each linked environment and compare `machine`. Providers and models: `orchestrator_capabilities`. Completion audio defaults apply to future top-level threads; Sound needs a web/desktop client. Also model `favorites`/`providerModelPreferences`, `idleCompaction`, `providerInstances`, and `connect` (null if unknown; Connect changes stay in Settings).",
   parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget }),
   success: Schema.Struct({
     environmentId: ExecutionEnvironmentDescriptor.fields.environmentId,
@@ -142,6 +161,8 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
         ),
       }),
     ),
+    /** Absent from older servers. */
+    machine: Schema.optionalKey(Machine),
   }),
 })
   .annotate(Tool.Readonly, true)

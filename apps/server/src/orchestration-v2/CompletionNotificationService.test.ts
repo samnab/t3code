@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -23,6 +24,7 @@ import * as Option from "effect/Option";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as Settings from "../serverSettings.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as CloudLink from "../cloud/CloudLink.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
@@ -72,7 +74,10 @@ const base = Layer.mergeAll(
     getEnvironmentId: Effect.succeed(environmentId),
   }),
 );
-const layerTest = Completion.layer.pipe(Layer.provideMerge(base));
+const layerTest = Completion.layer.pipe(
+  Layer.provideMerge(base),
+  Layer.provideMerge(NodeCrypto.layerDigest),
+);
 const caller = { requestNamespace: "client:completion-test" };
 
 const seed = Effect.fn("CompletionTest.seed")(function* (
@@ -334,6 +339,7 @@ const tools = Layer.mergeAll(
   Layer.provideMerge(Settings.layerTest()),
   Layer.provideMerge(ThreadCommandExecutor.layer),
   Layer.provideMerge(Layer.mock(CloudLink.CloudLink)({})),
+  Layer.provideMerge(Layer.mock(HostResources.HostResources)({})),
   Layer.provideMerge(
     Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   ),

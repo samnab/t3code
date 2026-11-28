@@ -77,6 +77,7 @@ const probeThrough = Effect.fn(function* (http: HttpClient.HttpClient) {
                 },
                 url: "https://peer.example",
                 token: "fixture",
+                capabilities: box.capabilities,
               }),
             recordOutcome: () => Effect.void,
           }),
@@ -369,6 +370,7 @@ it.effect("renews a missing peer session once and reuses its replacement", () =>
                   },
                   url: "https://peer.example",
                   token: "fixture",
+                  capabilities: box.capabilities,
                 }),
               recordOutcome: (_, outcome) => Effect.sync(() => outcomes.push(outcome.error)),
               recordExpiry: (_, expiresAt) =>
@@ -564,7 +566,13 @@ const clientAt = (url: string) =>
       PeerMcpClient.layer.pipe(
         Layer.provide(
           Layer.mock(PeerLinks.PeerLinks)({
-            resolve: () => Effect.succeed({ link: fakeLink(url), url, token: "link-token" }),
+            resolve: () =>
+              Effect.succeed({
+                link: fakeLink(url),
+                url,
+                token: "link-token",
+                capabilities: { repositoryIdentity: false },
+              }),
             recordOutcome: () => Effect.void,
           }),
         ),

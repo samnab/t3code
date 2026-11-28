@@ -1,10 +1,10 @@
 import { useMessages } from "gt-react";
 import { type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export const MESSAGE_HEADING_LEVEL = 3;
 
@@ -30,24 +30,23 @@ export function TimelineMessageMarker({
   dataAttributes?: Record<`data-${string}`, string>;
 }) {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <div
-            className={cn(
-              "flex items-center gap-1 text-xs leading-none text-muted-foreground",
-              align === "end" ? "me-1 justify-end" : "justify-start",
-            )}
-            {...(ariaLabel === undefined ? {} : { role: "img", "aria-label": ariaLabel })}
-            {...dataAttributes}
-          />
-        }
-      >
-        <Icon aria-hidden="true" className="size-3" />
-        {label}
-      </TooltipTrigger>
-      <TooltipPopup side="top">{tooltip}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <div
+          className={cn(
+            "flex items-center gap-1 text-xs leading-none text-muted-foreground",
+            align === "end" ? "me-1 justify-end" : "justify-start",
+          )}
+          {...(ariaLabel === undefined ? {} : { role: "img", "aria-label": ariaLabel })}
+          {...dataAttributes}
+        />
+      }
+      label={tooltip}
+      side="top"
+    >
+      <Icon aria-hidden="true" className="size-3" />
+      {label}
+    </SharedTooltipTrigger>
   );
 }
 
@@ -64,22 +63,20 @@ export function TimelineRowTimestamp({
 }) {
   const m = useMessages();
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            className={cn(
-              "pointer-events-none absolute me-1 shrink-0 whitespace-nowrap rounded-md text-muted-foreground text-xs tabular-nums opacity-0 group-hover/timeline-row:pointer-events-auto group-hover/timeline-row:static group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:pointer-events-auto group-focus-within/timeline-row:static group-focus-within/timeline-row:opacity-100",
-              alwaysVisible && "pointer-events-auto static opacity-100",
-              className,
-            )}
-          />
-        }
-      >
-        {formatDayAwareTimestamp(createdAt, timestampFormat, undefined, undefined, m)}
-      </TooltipTrigger>
-      <TooltipPopup>{formatChatTimestampTooltip(createdAt, timestampFormat, m)}</TooltipPopup>
-    </Tooltip>
+    <SharedTooltipTrigger
+      render={
+        <span
+          className={cn(
+            "pointer-events-none absolute me-1 shrink-0 whitespace-nowrap rounded-md text-muted-foreground text-xs tabular-nums opacity-0 group-hover/timeline-row:pointer-events-auto group-hover/timeline-row:static group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:pointer-events-auto group-focus-within/timeline-row:static group-focus-within/timeline-row:opacity-100",
+            alwaysVisible && "pointer-events-auto static opacity-100",
+            className,
+          )}
+        />
+      }
+      label={formatChatTimestampTooltip(createdAt, timestampFormat, m)}
+    >
+      {formatDayAwareTimestamp(createdAt, timestampFormat, undefined, undefined, m)}
+    </SharedTooltipTrigger>
   );
 }
 

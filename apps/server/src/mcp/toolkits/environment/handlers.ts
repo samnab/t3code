@@ -27,6 +27,7 @@ import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as Keybindings from "../../../keybindings.ts";
 import { runtimeModeRank } from "../../../orchestration-v2/DispatchModeLimit.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as DatabaseStorage from "../../../persistence/DatabaseStorage.ts";
 import { BUILT_IN_DRIVERS } from "../../../provider/builtInDrivers.ts";
@@ -233,6 +234,33 @@ const connectSummary = Effect.gen(function* () {
   // A secret-store read failure leaves Connect status unknown; the rest of the read stands.
   Effect.orElseSucceed(() => null),
 );
+const GB = 1e9;
+const gigabytes = (bytes: number) => Math.round((bytes / GB) * 10) / 10;
+
+const machine = Effect.gen(function* () {
+  const hostResources = yield* HostResources.HostResources;
+  const [snapshot, pressure] = yield* Effect.all([hostResources.read, hostResources.readPressure], {
+    concurrency: "unbounded",
+  });
+  return {
+    pressure: {
+      memory: pressure.memory,
+      cpu: pressure.cpu,
+      io: pressure.io,
+      disk: pressure.disk,
+    },
+    cpuCount: snapshot.cpuCount,
+    cpuUsedPercent:
+      snapshot.cpuUtilization === null ? null : Math.round(snapshot.cpuUtilization * 100),
+    memoryAvailableGb: gigabytes(snapshot.availableMemoryBytes),
+    memoryTotalGb: gigabytes(snapshot.totalMemoryBytes),
+    diskFreeGb:
+      snapshot.diskFreeBytes === undefined || snapshot.diskFreeBytes === null
+        ? null
+        : gigabytes(snapshot.diskFreeBytes),
+  };
+});
+
 const access = Effect.gen(function* () {
   const context = yield* readCaller();
   const environment = yield* Environment.ServerEnvironment;
@@ -364,6 +392,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         platform: descriptor.platform,
         preferences: preferences(current),
         connect: yield* connectSummary,
+        machine: yield* machine,
       };
     }),
   ),

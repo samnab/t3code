@@ -14,6 +14,7 @@ describe("codexAppServerArgs", () => {
     {
       name: "preserves escaped TOML quotes in config values",
       launchArgs: String.raw`--config model=\"gpt-6.1-sol\" --strict-config`,
+      version: "0.167.0",
       expected: ["--config", 'model="gpt-6.1-sol"', "--strict-config"],
     },
     {
@@ -31,11 +32,12 @@ describe("codexAppServerArgs", () => {
       name: "uses configured arguments when the environment override is blank",
       launchArgs: "--strict-config",
       environment: { T3CODE_CODEX_LAUNCH_ARGS: " \t " },
+      version: "0.167.0",
       expected: ["--strict-config"],
     },
   ])("asks Codex to unload unsubscribed threads immediately and $name", (row) => {
     const launchArgs = resolveCodexLaunchArgs(row.launchArgs, row.environment ?? {});
-    NodeAssert.deepStrictEqual(codexAppServerArgs(launchArgs), [
+    NodeAssert.deepStrictEqual(codexAppServerArgs(launchArgs, row.version), [
       "app-server",
       "-c",
       "thread_unload_delay_secs=0",
@@ -47,6 +49,7 @@ describe("codexAppServerArgs", () => {
     NodeAssert.deepStrictEqual(
       codexAppServerArgs(
         "-c agents.max_concurrent_threads_per_session=2 -c features.multi_agent_v2.max_concurrent_threads_per_session=3",
+        undefined,
         "20",
       ),
       [
@@ -68,10 +71,19 @@ describe("codexAppServerArgs", () => {
   it.each([undefined, "", "0", "-1", "1.5", "9007199254740992"])(
     "ignores an invalid or empty concurrency override: %s",
     (value) => {
-      NodeAssert.deepStrictEqual(codexAppServerArgs("--strict-config", value), [
+      NodeAssert.deepStrictEqual(codexAppServerArgs("", undefined, value), [
         "app-server",
         "-c",
         "thread_unload_delay_secs=0",
+      ]);
+    },
+  );
+
+  it.each(["0.153.0", null])(
+    "keeps strict config on Codex %s without adding an unknown key",
+    (version) => {
+      NodeAssert.deepStrictEqual(codexAppServerArgs("--strict-config", version), [
+        "app-server",
         "--strict-config",
       ]);
     },

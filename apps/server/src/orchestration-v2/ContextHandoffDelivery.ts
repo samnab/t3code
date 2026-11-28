@@ -1,6 +1,4 @@
 import {
-  isCompactionCommandMessage,
-  parseGoalCommand,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Notification,
@@ -19,8 +17,8 @@ import {
 
 /**
  * A ready handoff stays `ready` after delivery. The next turn on its provider thread redelivers it
- * only when its target run failed, was interrupted or cancelled, or was a completed compaction or `/goal` turn
- * that never recorded a delivery: those turns defer history to the next turn.
+ * only when its target run failed, was interrupted or cancelled, or was a completed slash command
+ * that never recorded a delivery.
  */
 export const isContextHandoffRedeliverable = (
   handoff: OrchestrationV2ContextHandoff,
@@ -43,11 +41,17 @@ export const isContextHandoffRedeliverable = (
         (source.status === "completed" &&
           handoff.delivery === undefined &&
           messages.some(
-            (message) =>
-              message.id === source.userMessageId &&
-              (isCompactionCommandMessage(message) || parseGoalCommand(message) !== null),
+            (message) => message.id === source.userMessageId && isSlashCommandMessage(message),
           ))),
   );
+// A first word with a second slash is a path, not a command.
+const SLASH_COMMAND = /^\s*\/[^\s/]+(?:\s|$)/u;
+
+/** Providers only run a native command that opens the prompt, so its turn defers inline context to the next one. */
+export const isSlashCommandMessage = (message: {
+  readonly role: string;
+  readonly text: string;
+}): boolean => message.role === "user" && SLASH_COMMAND.test(message.text);
 
 /** The provider prompt for a turn that carries inline context ahead of the user's text. */
 export const withInlineContext = (context: string, userText: string): string =>
@@ -147,6 +151,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
         suppressed,
         delivered: settleHeld,
         unsent: Effect.void,
+        inlineHandoffs: [],
       };
     const budget = typeof input.budget === "number" ? input.budget : yield* input.budget;
     let coverage = pending
@@ -193,6 +198,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
           suppressed,
           delivered: settleHeld,
           unsent: Effect.void,
+          inlineHandoffs: [],
         };
       return yield* new ContextHandoffBudgetError();
     }
@@ -250,6 +256,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
           suppressed,
           delivered: settleHeld,
           unsent: Effect.void,
+          inlineHandoffs: [],
         };
       }
     } else {
@@ -264,6 +271,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
         suppressed,
         delivered: settleHeld,
         unsent: Effect.void,
+        inlineHandoffs: [],
       };
     }
     return {
@@ -272,6 +280,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       suppressed,
       delivered: persist("inline").pipe(Effect.andThen(settleHeld)),
       unsent: Effect.forEach(pending, input.persist, { discard: true }),
+      inlineHandoffs: pending,
     };
   },
 );

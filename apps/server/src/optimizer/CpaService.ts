@@ -263,7 +263,7 @@ const make = Effect.gen(function* () {
       Effect.map(
         Option.flatMap((read) =>
           Option.fromUndefinedOr(
-            read.find(
+            read.accounts.find(
               (candidate) =>
                 String(candidate.driver) === driver && !candidate.usageLimits.unavailable,
             ),

@@ -1500,7 +1500,7 @@ export function assertUserMessageInputIntents(
 
 export function backgroundNotifications(projection: OrchestrationV2ThreadProjection) {
   return projection.turnItems.flatMap((item) =>
-    item.type === "notification"
+    item.type === "notification" && item.addition?.group !== "harness"
       ? [{ summary: item.summary, outcome: item.outcome, source: item.source }]
       : [],
   );

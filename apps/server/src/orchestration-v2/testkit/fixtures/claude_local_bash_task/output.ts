@@ -29,7 +29,7 @@ export function assertClaudeLocalBashTaskOutput(
   assertUserMessagesInclude(projection, [CLAUDE_LOCAL_BASH_TASK_PROMPT]);
   assert.deepEqual(
     projection.turnItems.filter((item) => item.type !== "checkpoint").map((item) => item.type),
-    ["user_message", "assistant_message", "command_execution", "assistant_message"],
+    ["user_message", "assistant_message", "command_execution", "assistant_message", "notification"],
   );
 
   assert.lengthOf(

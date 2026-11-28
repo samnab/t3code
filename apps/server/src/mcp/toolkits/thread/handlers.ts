@@ -25,6 +25,9 @@ import {
   readThread,
   unavailable,
 } from "../../threadAccess.ts";
+import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
+import { firstLineTitle } from "../../firstLineTitle.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
@@ -33,8 +36,8 @@ import * as CheckpointDiffQuery from "../../../checkpointing/CheckpointDiffQuery
 import type { CheckpointServiceError } from "../../../checkpointing/Errors.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { hiddenModelMessage } from "../../ModelVisibility.ts";
-import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
+import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 // Bounded read output: metadata only, never attachment bytes or URLs.
@@ -311,6 +314,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             return { sequence: result.sequence, targetThreadId };
           }
           const targetThreadId = ThreadId.make(`${commandId}:fork`);
+          const title = firstLineTitle(input.title);
           const result = yield* threads
             .dispatch({
               type: "thread.fork",
@@ -318,7 +322,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               sourceThreadId: projection.thread.id,
               targetThreadId,
               sourcePoint,
-              ...(input.title === undefined ? {} : { title: input.title }),
+              ...(title === undefined ? {} : { title }),
               createdBy: "agent",
               creationSource: "mcp",
             })
@@ -426,14 +430,15 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           threads,
           projection: { thread },
         } = yield* readThread(input.threadId);
+        const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders.pipe(
+          Effect.mapError(unavailable),
+        );
         // An agent may not switch a thread to a model the user hid.
         const hiddenReason = hiddenModelMessage({
           settings: yield* (yield* ServerSettings.ServerSettingsService).getSettings.pipe(
             Effect.mapError(unavailable),
           ),
-          providers: yield* (yield* ProviderRegistry.ProviderRegistry).getProviders.pipe(
-            Effect.mapError(unavailable),
-          ),
+          providers,
           selection: modelSelection,
         });
         if (hiddenReason !== null) {
@@ -442,6 +447,17 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             message: hiddenReason,
           });
         }
+        yield* refuseAgentModePick({
+          callerRuntimeMode: (yield* readCaller()).limits.runtimeMode,
+          picked: modelSelection.options,
+          descriptors: providerOptionDescriptors(
+            providers.find((provider) => provider.instanceId === modelSelection.instanceId),
+          ),
+          held:
+            thread.modelSelection.instanceId === modelSelection.instanceId
+              ? thread.modelSelection.options
+              : undefined,
+        });
         const type = modelSelectionCommandType(thread.providerInstanceId, modelSelection);
         const result = yield* threads
           .dispatch({ type, threadId: thread.id, commandId: yield* newCommandId(), modelSelection })
@@ -568,6 +584,29 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         })
         .pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
+    }),
+  ),
+  t3_submit_output: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { scope, threads } = yield* readCaller();
+      if (scope.thread === undefined) return yield* unavailable();
+      return yield* threads
+        .submitRunOutput({
+          threadId: scope.thread.threadId,
+          commandId: yield* newCommandId(),
+          json: input.json,
+        })
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "ThreadManagementRunOutputRejectedError"
+              ? new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  // The agent wrote the value, so it is told what in it did not fit.
+                  message: rejectionText(error),
+                })
+              : unavailable(),
+          ),
+        );
     }),
   ),
   t3_queue: McpToolAccess.either(

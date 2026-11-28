@@ -34,6 +34,7 @@ export function assertClaudeThreadRollbackOutput(
   assertTurnItemTypeSequence(projection, [
     "user_message",
     "assistant_message",
+    "notification",
     "checkpoint",
     "user_message",
     "assistant_message",
@@ -46,6 +47,7 @@ export function assertClaudeThreadRollbackOutput(
   assertVisibleTurnItemTypeSequence(projection, [
     "user_message",
     "assistant_message",
+    "notification",
     "checkpoint",
     "user_message",
     "reasoning",

@@ -74,7 +74,7 @@ const handlersOverDatabase = Layer.mergeAll(
     Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
     Layer.provideMerge(layerOrchestrator),
   ),
-  ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+  ProjectionStore.layer.pipe(Layer.provide(layerDatabase), Layer.provide(NodeCrypto.layer)),
   NodeCrypto.layer,
   // Merged so the regression can seed runs the way completed runs persist.
   layerDatabase,
@@ -431,7 +431,10 @@ it.effect(
                 Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
                 Layer.provideMerge(layerOrchestrator),
               ),
-              ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+              ProjectionStore.layer.pipe(
+                Layer.provide(layerDatabase),
+                Layer.provide(NodeCrypto.layer),
+              ),
               NodeCrypto.layer,
               layerDatabase,
             ),
