@@ -12,6 +12,8 @@ process.env.EXPO_NO_TYPESCRIPT_SETUP = "1";
 
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
 const isIosPersonalTeamBuild = repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1";
+// Each environment sends APNs itself, so the build keeps its push entitlement without T3 Connect.
+const isIosDirectPushBuild = repoEnv.T3CODE_IOS_DIRECT_PUSH === "1";
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
   (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
@@ -363,6 +365,8 @@ const config: ExpoConfig = {
         icon: variant.assets.androidNotificationIcon,
         color: variant.assets.androidNotificationColor,
         mode: APP_VARIANT === "development" ? "development" : "production",
+        // Gate push here: withoutIosPersonalTeamCapabilities runs too early to strip aps-environment.
+        enableRemoteNotifications: !isIosPersonalTeamBuild || isIosDirectPushBuild,
       },
     ],
     // Gate Clerk here: withoutIosPersonalTeamCapabilities runs too early to strip its entitlement.
@@ -470,6 +474,7 @@ const config: ExpoConfig = {
       process.env.T3CODE_FEATURE_SECRETS?.trim().toLowerCase() ?? "",
     ),
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
+    directPush: isIosDirectPushBuild,
     relay: {
       url: repoEnv.T3CODE_RELAY_URL ?? null,
     },
