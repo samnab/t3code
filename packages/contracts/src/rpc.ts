@@ -4,6 +4,11 @@ import {
   CompletionAudioError,
 } from "./completionAudio.ts";
 import {
+  DirectPushDeviceResult,
+  DirectPushRegisterDeviceInput,
+  DirectPushUnregisterDeviceInput,
+} from "./directPush.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -568,6 +573,8 @@ export const WS_METHODS = {
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   completionNotificationsBulkOff: "completionNotifications.bulkOff",
+  pushRegisterDevice: "push.registerDevice",
+  pushUnregisterDevice: "push.unregisterDevice",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
   peerLinksList: "peerLinks.list",
   peerLinksLink: "peerLinks.link",
@@ -907,6 +914,18 @@ const WsServerGetDatabaseStorageRpc = Rpc.make(WS_METHODS.serverGetDatabaseStora
 const WsCompletionNotificationsBulkOffRpc = Rpc.make(WS_METHODS.completionNotificationsBulkOff, {
   payload: CompletionAudioBulkOffInput,
   success: CompletionAudioBulkOffResult,
+  error: Schema.Union([CompletionAudioError, EnvironmentAuthorizationError]),
+});
+
+const WsPushRegisterDeviceRpc = Rpc.make(WS_METHODS.pushRegisterDevice, {
+  payload: DirectPushRegisterDeviceInput,
+  success: DirectPushDeviceResult,
+  error: Schema.Union([CompletionAudioError, EnvironmentAuthorizationError]),
+});
+
+const WsPushUnregisterDeviceRpc = Rpc.make(WS_METHODS.pushUnregisterDevice, {
+  payload: DirectPushUnregisterDeviceInput,
+  success: DirectPushDeviceResult,
   error: Schema.Union([CompletionAudioError, EnvironmentAuthorizationError]),
 });
 
@@ -2385,6 +2404,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetStorageCleanupReportRpc,
   WsServerGetDatabaseStorageRpc,
   WsCompletionNotificationsBulkOffRpc,
+  WsPushRegisterDeviceRpc,
+  WsPushUnregisterDeviceRpc,
   WsOptimizersGetStatusRpc,
   WsOptimizersStartHeadroomRpc,
   WsOptimizersStartCpaRpc,
