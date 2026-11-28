@@ -1,6 +1,6 @@
 # Direct push notifications for the fork iPhone app
 
-Canonical plan and complete backlog for this checkout. Written 2026-11-25 against `dev` at `8f95c92f3c`. Nothing below is implemented. Status words: **planned**, **in progress**, **done** (with evidence), **gated** (waits on the named gate), **dropped** (with reason).
+Canonical plan and complete backlog for this checkout. Written 2026-11-25 against `dev` at `8f95c92f3c`. Updated 2026-11-28: B-1 to B-7 merged on `dev` at `4b8bdb5974`; artifacts built; on-device proof pending. Status words: **planned**, **in progress**, **done** (with evidence), **gated** (waits on the named gate), **dropped** (with reason).
 
 ## Objective
 
@@ -79,15 +79,15 @@ environment server ── agent state change ──▶ alert decision ──▶ 
 
 | ID   | Item                                                                                                                                                         | Status                            | Depends on    |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------- | ------------- |
-| B-1  | Contracts: `directPush.ts`, two RPCs, capability flag, permission and instrumentation entries                                                                | planned                           | none          |
-| B-2  | Server: `DirectPush` service, alert decision, APNs HTTP/2 client, device store, token pruning                                                                | planned                           | B-1           |
-| B-3  | Server: seam in `AgentAwarenessRelay.ts`, layer wiring in `server.ts`, `ws.ts` handlers                                                                      | planned                           | B-2           |
-| B-4  | Server: `t3 push configure / status / test / clear`                                                                                                          | planned                           | B-2           |
-| B-5  | Mobile build: `T3CODE_IOS_DIRECT_PUSH` flag, plugin keeps `aps-environment`, `supportsDirectPush()`                                                          | planned                           | none          |
-| B-6  | Mobile: client-runtime commands, `directPushRegistration.ts`, preference, unregister on connection removal                                                   | planned                           | B-1           |
-| B-7  | Mobile: settings section and translations (`vp run i18n:generate`, then every locale)                                                                        | planned                           | B-6           |
-| B-8  | Signed build with the new profile and the `aps-environment` entitlement, installed in place on the iPhone                                                    | gated on G1, G3                   | B-5, B-6, B-7 |
-| B-9  | Mac fork environment: rebuild and install the fork desktop, then `t3 push configure` against `~/.t3-fork`                                                    | gated on G1, G2                   | B-3, B-4      |
+| B-1  | Contracts: `directPush.ts`, two RPCs, capability flag, permission and instrumentation entries                                                                | done: `540714fe4f`                | none          |
+| B-2  | Server: `DirectPush` service, alert decision, APNs HTTP/2 client, device store, token pruning                                                                | done: `84bf7bc680`, `b8aa55f271`  | B-1           |
+| B-3  | Server: seam in `AgentAwarenessRelay.ts`, layer wiring in `server.ts`, `ws.ts` handlers                                                                      | done: `65a9bcb68d`                | B-2           |
+| B-4  | Server: `t3 push configure / status / test / clear`                                                                                                          | done: `8420ffbe5b`                | B-2           |
+| B-5  | Mobile build: `T3CODE_IOS_DIRECT_PUSH` flag, plugin keeps `aps-environment`, `supportsDirectPush()`                                                          | done: `f7e94861ad`                | none          |
+| B-6  | Mobile: client-runtime commands, `directPushRegistration.ts`, preference, unregister on connection removal                                                   | done: `63c8fdab27`                | B-1           |
+| B-7  | Mobile: settings section and translations (`vp run i18n:generate`, then every locale)                                                                        | done: `237021d2d3`                | B-6           |
+| B-8  | Signed build with the new profile and the `aps-environment` entitlement, installed in place on the iPhone                                                    | built, install gated on G3        | B-5, B-6, B-7 |
+| B-9  | Mac fork environment: rebuild and install the fork desktop, then `t3 push configure` against `~/.t3-fork`                                                    | key configured; install pending   | B-3, B-4      |
 | B-10 | End-to-end proof on the Mac environment (see Definition of done)                                                                                             | planned                           | B-8, B-9      |
 | B-11 | Docs: add a direct-push section to [`mobile-notifications.md`](../docs/user/mobile-notifications.md) and correct its claim that push always needs T3 Connect | planned                           | B-10          |
 | B-12 | Roll out to `ai-dev-01` to `ai-dev-04`: update each server, configure the key, confirm one alert from each                                                   | gated on G4                       | B-10          |
@@ -111,7 +111,7 @@ File ownership for Wave 1, so the lanes do not collide:
 ## Gates
 
 - **G1, Apple Developer portal (Nabeel).** Enable Push Notifications on the App ID `com.nabeel.t3code.dev`. Create one APNs auth key and download the `.p8`; Apple offers the download once. Regenerate the development provisioning profile and download it. Hand over the key ID and both file paths.
-- **G2, key storage (Nabeel confirms).** The `.p8` goes in the SOPS secrets repo through the `project-secrets` skill. It is never committed here and never pasted into a thread.
+- **G2, key storage (Nabeel confirms).** The `.p8` goes in the SOPS secrets repo through the `project-secrets` skill. It is never committed here and never pasted into a thread. Deferred to B-12: SOPS and age are not installed on the Mac and no secrets repo exists. Until then the key lives at `~/.config/t3code-fork-push/` (0700/0600) and in `~/.t3-fork` secrets.
 - **G3, phone (Nabeel).** Phone connected and unlocked for the install. Tap Allow on the notification prompt.
 - **G4, VM rollout (Nabeel says go).** Updating four shared VM servers changes running state for other sessions. Back up each VM's T3 home first.
 
