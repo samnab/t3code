@@ -38,6 +38,8 @@ const RPC_AGGREGATES = {
   [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: "orchestrationV2",
   [WS_METHODS.projectsMutate]: "orchestration",
   [WS_METHODS.completionNotificationsBulkOff]: "orchestration",
+  [WS_METHODS.pushRegisterDevice]: "push",
+  [WS_METHODS.pushUnregisterDevice]: "push",
   [WS_METHODS.serverProbe]: "server",
   [WS_METHODS.serverGetConfig]: "server",
   [WS_METHODS.serverGetNpmRelease]: "server",
