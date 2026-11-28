@@ -53,6 +53,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as DirectPush from "../push/DirectPush.ts";
 import { forkParked } from "../serverActivation.ts";
 
 export class AgentAwarenessRelay extends Context.Service<
@@ -429,6 +430,7 @@ export function resolveAgentAwarenessRelayActiveThreadIds(input: {
 /** @public */
 export const make = Effect.gen(function* () {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
+  const directPush = yield* DirectPush.DirectPush;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
@@ -478,6 +480,7 @@ export const make = Effect.gen(function* () {
 
   let cachedRelayClient: Effect.Success<ReturnType<typeof makeRelayClient>> | undefined;
   let publishedRelayConfig: NonNullable<Effect.Success<typeof readRelayConfig>> | undefined;
+  let publishingDirect = false;
 
   // Confirm through the same worker so tombstones cannot race live updates; recovery clears the deadline.
   const publishConfirmDeadlines = new Map<ThreadId, number>();
@@ -507,8 +510,12 @@ export const make = Effect.gen(function* () {
   });
 
   const publishThreadUnsafe = Effect.fn("publishThreadUnsafe")(function* (threadId: ThreadId) {
-    const publishAgentActivity = yield* readPublishAgentActivityEnabled;
-    if (!publishAgentActivity) {
+    const direct = yield* directPush.isConfigured;
+    if (publishingDirect !== direct) {
+      yield* resetPublishedConnection;
+      publishingDirect = direct;
+    }
+    if (!direct && !(yield* readPublishAgentActivityEnabled)) {
       yield* cancelPublishRetries;
       yield* resetPublishedConnection;
       yield* Effect.logDebug("agent activity publish skipped; publication disabled", {
@@ -516,8 +523,8 @@ export const make = Effect.gen(function* () {
       });
       return;
     }
-    const relayConfig = yield* readRelayConfig;
-    if (!relayConfig) {
+    const relayConfig = direct ? null : yield* readRelayConfig;
+    if (!direct && relayConfig === null) {
       yield* cancelPublishRetries;
       yield* resetPublishedConnection;
       yield* Effect.logDebug("agent activity publish skipped; relay link credentials unavailable", {
@@ -526,9 +533,10 @@ export const make = Effect.gen(function* () {
       return;
     }
     if (
-      publishedRelayConfig?.url !== relayConfig.url ||
-      publishedRelayConfig.issuer !== relayConfig.issuer ||
-      publishedRelayConfig.environmentCredential !== relayConfig.environmentCredential
+      relayConfig !== null &&
+      (publishedRelayConfig?.url !== relayConfig.url ||
+        publishedRelayConfig.issuer !== relayConfig.issuer ||
+        publishedRelayConfig.environmentCredential !== relayConfig.environmentCredential)
     ) {
       yield* resetPublishedConnection;
       publishedRelayConfig = relayConfig;
@@ -540,6 +548,8 @@ export const make = Effect.gen(function* () {
       readonly state: RelayAgentActivityState | null;
       readonly reason: string;
     }) {
+      // ponytail: Direct push replaces relay publishing when configured.
+      if (relayConfig === null) return yield* directPush.publish({ threadId, state: input.state });
       if (cachedRelayClient === undefined) {
         cachedRelayClient = yield* makeRelayClient(relayConfig);
       }
@@ -859,22 +869,22 @@ export const make = Effect.gen(function* () {
   });
 
   const publishActiveThreadsUnsafe = Effect.gen(function* () {
-    const relayUrl = yield* readSecretString(RELAY_URL_SECRET).pipe(
-      Effect.orElseSucceed(() => null),
-    );
-    if (!relayUrl) {
+    const direct = yield* directPush.isConfigured;
+    if (
+      !direct &&
+      !(yield* readSecretString(RELAY_URL_SECRET).pipe(Effect.orElseSucceed(() => null)))
+    ) {
       yield* Effect.logDebug("agent activity snapshot skipped; relay link credentials unavailable");
       return "unlinked" as const;
     }
-    const publishAgentActivity = yield* readPublishAgentActivityEnabled.pipe(
-      Effect.orElseSucceed(() => false),
-    );
-    if (!publishAgentActivity) {
+    if (
+      !direct &&
+      !(yield* readPublishAgentActivityEnabled.pipe(Effect.orElseSucceed(() => false)))
+    ) {
       yield* Effect.logDebug("agent activity snapshot skipped; publication disabled");
       return "disabled" as const;
     }
-    const relayConfig = yield* readRelayConfig.pipe(Effect.orElseSucceed(() => null));
-    if (!relayConfig) {
+    if (!direct && !(yield* readRelayConfig.pipe(Effect.orElseSucceed(() => null)))) {
       yield* Effect.logDebug("agent activity snapshot skipped; relay link credentials unavailable");
       return "unlinked" as const;
     }
@@ -921,7 +931,7 @@ export const make = Effect.gen(function* () {
       if (result === "published") {
         if (logEnabledWhenReady) {
           const relayConfig = yield* readRelayConfig.pipe(Effect.orElseSucceed(() => null));
-          yield* Effect.logInfo("agent activity publishing enabled after link reconciliation", {
+          yield* Effect.logInfo("agent activity publishing enabled after reconciliation", {
             relayUrl: relayConfig?.url,
           });
         }
@@ -954,12 +964,15 @@ export const make = Effect.gen(function* () {
 
   const start: AgentAwarenessRelay["Service"]["start"] = Effect.fn("AgentAwarenessRelay.start")(
     function* () {
-      const [relayConfig, publishEnabled] = yield* Effect.all([
-        readRelayConfig.pipe(Effect.orElseSucceed(() => null)),
-        readPublishAgentActivityEnabled.pipe(Effect.orElseSucceed(() => false)),
-      ]);
+      const direct = yield* directPush.isConfigured.pipe(Effect.orElseSucceed(() => false));
+      const [relayConfig, publishEnabled] = direct
+        ? [null, true]
+        : yield* Effect.all([
+            readRelayConfig.pipe(Effect.orElseSucceed(() => null)),
+            readPublishAgentActivityEnabled.pipe(Effect.orElseSucceed(() => false)),
+          ]);
       const startupState = resolveAgentActivityPublishingStartupState({
-        relayConfigured: relayConfig !== null,
+        relayConfigured: direct || relayConfig !== null,
         publishEnabled,
       });
       switch (startupState) {
@@ -973,6 +986,7 @@ export const make = Effect.gen(function* () {
           break;
         case "enabled":
           yield* Effect.logInfo("agent activity publishing enabled", {
+            directPush: direct,
             relayUrl: relayConfig?.url,
           });
           break;

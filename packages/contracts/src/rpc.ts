@@ -5,6 +5,7 @@ import {
 } from "./completionAudio.ts";
 import {
   DirectPushDeviceResult,
+  DirectPushError,
   DirectPushRegisterDeviceInput,
   DirectPushUnregisterDeviceInput,
 } from "./directPush.ts";
@@ -920,13 +921,13 @@ const WsCompletionNotificationsBulkOffRpc = Rpc.make(WS_METHODS.completionNotifi
 const WsPushRegisterDeviceRpc = Rpc.make(WS_METHODS.pushRegisterDevice, {
   payload: DirectPushRegisterDeviceInput,
   success: DirectPushDeviceResult,
-  error: Schema.Union([CompletionAudioError, EnvironmentAuthorizationError]),
+  error: Schema.Union([DirectPushError, EnvironmentAuthorizationError]),
 });
 
 const WsPushUnregisterDeviceRpc = Rpc.make(WS_METHODS.pushUnregisterDevice, {
   payload: DirectPushUnregisterDeviceInput,
   success: DirectPushDeviceResult,
-  error: Schema.Union([CompletionAudioError, EnvironmentAuthorizationError]),
+  error: Schema.Union([DirectPushError, EnvironmentAuthorizationError]),
 });
 
 const WsServerReclaimDatabaseSpaceRpc = Rpc.make(WS_METHODS.serverReclaimDatabaseSpace, {

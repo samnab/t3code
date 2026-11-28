@@ -17,3 +17,7 @@ export type DirectPushUnregisterDeviceInput = typeof DirectPushUnregisterDeviceI
 
 export const DirectPushDeviceResult = Schema.Struct({ configured: Schema.Boolean });
 export type DirectPushDeviceResult = typeof DirectPushDeviceResult.Type;
+
+export class DirectPushError extends Schema.TaggedError<DirectPushError>()("DirectPushError", {
+  message: Schema.String,
+}) {}
