@@ -1,7 +1,6 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Native Git watches need their own event loop.
 import * as NodeWorkerThreads from "node:worker_threads";
 
-import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -16,12 +15,16 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
 export const WATCH_READY_TIMEOUT = Duration.seconds(2);
+const WATCH_EVENT_CAPACITY = 16;
+type WatchKind = "head" | "reftable";
 
 type Open = {
   readonly type: "open";
   readonly id: number;
   readonly path: string;
   readonly recursive: boolean;
+  readonly kind: WatchKind;
+  readonly directoryName: string | undefined;
 };
 type Close = { readonly type: "close"; readonly id: number };
 type Operation = Open | Close;
@@ -43,6 +46,7 @@ type Message =
 // Built-ins only so the same worker starts from the Node, Electron and SEA bundles.
 const workerSource = `
 const { watch } = require("node:fs");
+const { basename } = require("node:path");
 const { parentPort } = require("node:worker_threads");
 const watches = new Map();
 const send = (message) => parentPort.postMessage(message);
@@ -61,7 +65,14 @@ parentPort.on("message", (message) => {
       let watcher;
       try {
         watcher = watch(message.path, { recursive: message.recursive }, (event, filename) => {
-          if (filename && watches.has(id)) send({ type: "event", id, event, filename });
+          if (!filename || !watches.has(id)) return;
+          const name = basename(filename);
+          const relevant = message.kind === "reftable"
+            ? name === "tables.list"
+            : name === "HEAD" || name === "index" || (event === "rename" && name === "HEAD.lock");
+          const selfRename = event === "rename" && message.directoryName !== undefined &&
+            (filename === message.directoryName || filename === message.path || filename === ".");
+          if (relevant || selfRename) send({ type: "event", id, event, filename });
         });
       } catch (error) {
         send({ type: "openFailed", id, error: describe(error) });
@@ -113,10 +124,12 @@ interface WorkerGeneration {
 
 interface Registration {
   readonly request: Open;
-  readonly events: Queue.Queue<WatchEvent, PlatformError.PlatformError | Cause.Done>;
+  readonly events: Queue.Queue<WatchEvent | "overflow">;
+  readonly finished: Deferred.Deferred<void, PlatformError.PlatformError>;
   readonly accepts: (message: WatchEvent) => boolean;
   readonly onReady: (() => void) | undefined;
   readonly onRecovery: (() => void) | undefined;
+  discard: Deferred.Deferred<void>;
   opened: boolean;
 }
 
@@ -124,8 +137,8 @@ export class VcsWatchWorker extends Context.Service<
   VcsWatchWorker,
   {
     readonly backend: (
-      kind: "head" | "reftable",
-      onRecovery?: () => void,
+      kind: WatchKind,
+      callbacks?: { readonly onRecovery?: () => void; readonly onOverflow?: () => void },
     ) => FileSystem.WatchBackend["Service"];
     readonly watchEpoch: () => number | undefined;
   }
@@ -146,15 +159,23 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
   let retry: Fiber.Fiber<void> | undefined;
   let stopping = false;
   let healthy = true;
+  let recoverAfterOpens = false;
   let epoch = 0;
   let nextWorkerId = 0;
   let nextRegistrationId = 0;
   let retryMs = 1_000;
 
-  function invalidateWatches() {
+  function invalidateWatches(afterOpens = false) {
+    if (afterOpens) recoverAfterOpens = true;
     if (!healthy) return;
     healthy = false;
     epoch += 1;
+  }
+
+  function reconcileOpenedWatches() {
+    for (const registration of registrations.values()) {
+      if (registration.opened) registration.onRecovery?.();
+    }
   }
 
   function clearOperation() {
@@ -189,7 +210,7 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
         },
         onError: () => {
           if (stopping || worker?.id !== id) return;
-          invalidateWatches();
+          invalidateWatches(true);
           runFork(Effect.logWarning("VCS watch worker failed", { workerGeneration: id }));
         },
         onExit: (code) => {
@@ -197,7 +218,7 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
           if (stopping || worker?.id !== id) return;
           worker = undefined;
           clearOperation();
-          invalidateWatches();
+          invalidateWatches(true);
           pendingCloses.clear();
           for (const [id, registration] of registrations) {
             registration.opened = false;
@@ -209,7 +230,7 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
       });
       worker = { id, port, exited };
     } catch {
-      invalidateWatches();
+      invalidateWatches(true);
       runFork(Effect.logWarning("VCS watch worker could not start", { workerGeneration: id }));
       scheduleRetry();
     }
@@ -235,11 +256,10 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
     }
     if (!operation) {
       retryMs = 1_000;
-      if (!healthy) {
-        healthy = true;
-        for (const registration of registrations.values()) {
-          if (registration.opened) registration.onRecovery?.();
-        }
+      healthy = true;
+      if (recoverAfterOpens) {
+        recoverAfterOpens = false;
+        reconcileOpenedWatches();
       }
       return;
     }
@@ -252,7 +272,7 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
         Effect.andThen(
           Effect.suspend(() => {
             if (active !== operation || worker?.id !== generation || stopping) return Effect.void;
-            invalidateWatches();
+            invalidateWatches(operation.type === "open");
             return Effect.logWarning("VCS watch worker operation is slow", {
               operation: operation.type,
               workerGeneration: generation,
@@ -278,8 +298,15 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
     const registration = registrations.get(id);
     switch (message.type) {
       case "event":
-        if (registration?.opened && registration.accepts(message)) {
-          Queue.offerUnsafe(registration.events, message);
+        if (
+          registration?.opened &&
+          !Deferred.isDoneUnsafe(registration.discard) &&
+          registration.accepts(message) &&
+          !Queue.offerUnsafe(registration.events, message)
+        ) {
+          while (Queue.sizeUnsafe(registration.events) > 0) Queue.takeUnsafe(registration.events);
+          Deferred.doneUnsafe(registration.discard, Effect.void);
+          Queue.offerUnsafe(registration.events, "overflow");
         }
         return;
       case "opened":
@@ -302,15 +329,19 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
         clearOperation();
         // FSEvents can drop events during each rebuild. Reconcile once the queued closes drain.
         invalidateWatches();
+        if (pendingCloses.size === 0) {
+          if (pendingOpens.size === 0) recoverAfterOpens = false;
+          reconcileOpenedWatches();
+        }
         dispatch();
         return;
       case "failed":
         break;
     }
     if (registration) {
-      Queue.failCauseUnsafe(
-        registration.events,
-        Cause.fail(
+      Deferred.doneUnsafe(
+        registration.finished,
+        Effect.fail(
           PlatformError.systemError({
             _tag: message.error.code === "ENOENT" ? "NotFound" : "Unknown",
             module: "FileSystem",
@@ -331,7 +362,9 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
       stopping = true;
       clearOperation();
       retry?.interruptUnsafe();
-      for (const registration of registrations.values()) Queue.endUnsafe(registration.events);
+      for (const registration of registrations.values()) {
+        Deferred.doneUnsafe(registration.finished, Effect.void);
+      }
       registrations.clear();
       pendingOpens.clear();
       pendingCloses.clear();
@@ -349,59 +382,119 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
   );
 
   return VcsWatchWorker.of({
-    backend: (kind, onRecovery) => ({
+    backend: (kind, callbacks = {}) => ({
       register: (target, stat, options) => {
         const directory = stat.type === "Directory" ? target : path.dirname(target);
-        const directoryName = path.basename(target);
+        const directoryName = stat.type === "Directory" ? path.basename(target) : undefined;
         const isWatchedDirectory = (filename: string) =>
-          stat.type === "Directory" &&
+          directoryName !== undefined &&
           (filename === directoryName || filename === target || filename === ".");
-        const accepts = ({ event, filename }: WatchEvent) => {
-          if (event === "rename" && isWatchedDirectory(filename)) return true;
+        const isRelevant = ({ event, filename }: WatchEvent) => {
           const name = path.basename(filename);
           return kind === "reftable"
             ? name === "tables.list"
             : name === "HEAD" || name === "index" || (name === "HEAD.lock" && event === "rename");
         };
         return Option.some(
-          Stream.callback<WatchEvent, PlatformError.PlatformError>((events) =>
-            Effect.acquireRelease(
-              Effect.sync(() => {
-                const id = ++nextRegistrationId;
-                if (stopping) {
-                  Queue.endUnsafe(events);
-                  return id;
-                }
-                registrations.set(id, {
-                  request: {
-                    type: "open",
-                    id,
-                    path: target,
-                    recursive: options?.recursive ?? false,
+          Stream.unwrap(
+            Effect.gen(function* () {
+              const events = yield* Queue.dropping<WatchEvent | "overflow">(WATCH_EVENT_CAPACITY);
+              const finished = yield* Deferred.make<void, PlatformError.PlatformError>();
+              const registration: Registration = {
+                request: {
+                  type: "open",
+                  id: ++nextRegistrationId,
+                  path: target,
+                  recursive: options?.recursive ?? false,
+                  kind,
+                  directoryName,
+                },
+                events,
+                finished,
+                accepts: (message) =>
+                  isRelevant(message) ||
+                  (message.event === "rename" && isWatchedDirectory(message.filename)),
+                onReady: options?.onReady,
+                onRecovery: callbacks.onRecovery,
+                discard: Deferred.makeUnsafe(),
+                opened: false,
+              };
+              const id = registration.request.id;
+              yield* Effect.acquireRelease(
+                Effect.sync(() => {
+                  if (stopping) {
+                    Deferred.doneUnsafe(finished, Effect.void);
+                    return;
+                  }
+                  registrations.set(id, registration);
+                  pendingOpens.add(id);
+                  dispatch();
+                }),
+                () => Effect.sync(() => release(id)),
+              );
+              return Stream.fromEffectRepeat(Queue.take(events)).pipe(
+                Stream.mapEffect(
+                  (
+                    message,
+                  ): Effect.Effect<
+                    FileSystem.WatchEvent | undefined,
+                    PlatformError.PlatformError
+                  > => {
+                    if (message === "overflow") {
+                      return fs.exists(target).pipe(
+                        Effect.flatMap((exists) => {
+                          registration.discard = Deferred.makeUnsafe();
+                          if (exists || kind === "reftable") callbacks.onOverflow?.();
+                          if (exists) return Effect.undefined;
+                          return Effect.fail(
+                            PlatformError.systemError({
+                              _tag: "NotFound",
+                              module: "FileSystem",
+                              method: "watch",
+                              pathOrDescriptor: target,
+                            }),
+                          );
+                        }),
+                      );
+                    }
+                    const { event, filename } = message;
+                    if (event === "change")
+                      return Effect.succeed({ _tag: "Update", path: filename });
+                    const classify = () =>
+                      fs.stat(path.resolve(directory, filename)).pipe(
+                        Effect.match({
+                          onSuccess: (): FileSystem.WatchEvent => ({
+                            _tag: "Create",
+                            path: filename,
+                          }),
+                          onFailure: (): FileSystem.WatchEvent => ({
+                            _tag: "Remove",
+                            path: filename,
+                          }),
+                        }),
+                      );
+                    const rename = isWatchedDirectory(filename)
+                      ? fs.stat(target).pipe(
+                          Effect.matchEffect({
+                            onSuccess: () => (isRelevant(message) ? classify() : Effect.undefined),
+                            onFailure: () =>
+                              Effect.succeed<FileSystem.WatchEvent>({
+                                _tag: "Remove",
+                                path: target,
+                              }),
+                          }),
+                        )
+                      : classify();
+                    return Effect.raceFirst(
+                      rename,
+                      Deferred.await(registration.discard).pipe(Effect.as(undefined)),
+                    );
                   },
-                  events,
-                  accepts,
-                  onReady: options?.onReady,
-                  onRecovery,
-                  opened: false,
-                });
-                pendingOpens.add(id);
-                dispatch();
-                return id;
-              }),
-              (id) => Effect.sync(() => release(id)),
-            ),
-          ).pipe(
-            Stream.mapEffect(({ event, filename }): Effect.Effect<FileSystem.WatchEvent> =>
-              event === "change"
-                ? Effect.succeed({ _tag: "Update", path: filename })
-                : fs.stat(path.resolve(directory, filename)).pipe(
-                    Effect.match({
-                      onSuccess: () => ({ _tag: "Create", path: filename }),
-                      onFailure: () => ({ _tag: "Remove", path: filename }),
-                    }),
-                  ),
-            ),
+                ),
+                Stream.filter((event) => event !== undefined),
+                Stream.interruptWhen(Deferred.await(finished)),
+              );
+            }),
           ),
         );
       },

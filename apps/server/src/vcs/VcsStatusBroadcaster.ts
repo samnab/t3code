@@ -1207,12 +1207,18 @@ export const make = Effect.gen(function* () {
       (backend: FileSystem.WatchBackend["Service"] | undefined) =>
       (events: ReturnType<typeof fs.watch>) =>
         backend ? Stream.provideService(events, FileSystem.WatchBackend, backend) : events;
+    const queueRecovery = () => {
+      if (gaps) Queue.offerUnsafe(gaps, undefined);
+    };
     const withHeadBackend = withWatchBackend(
-      watchWorker?.backend("head", () => {
-        if (gaps && Deferred.isDoneUnsafe(ready)) Queue.offerUnsafe(gaps, undefined);
+      watchWorker?.backend("head", {
+        onRecovery: queueRecovery,
+        onOverflow: queueRecovery,
       }),
     );
-    const withReftableBackend = withWatchBackend(watchWorker?.backend("reftable"));
+    const withReftableBackend = withWatchBackend(
+      watchWorker?.backend("reftable", { onOverflow: queueRecovery }),
+    );
     const readyDirs = new Set<string>();
     const markReady = (dir: string) => {
       readyDirs.add(dir);
@@ -1252,26 +1258,18 @@ export const make = Effect.gen(function* () {
         ),
         Stream.ensuring(Effect.sync(() => markReady(dir))),
       );
-    let lastReconciledEpoch: number | undefined;
-    const recoveries =
-      watchWorker && gaps
-        ? Stream.fromQueue(gaps).pipe(
-            Stream.filter(() => {
-              const epoch = watchWorker.watchEpoch();
-              if (epoch === undefined || epoch === lastReconciledEpoch) return false;
-              lastReconciledEpoch = epoch;
-              return true;
-            }),
-          )
-        : undefined;
     const invalidateHeadConfirmation = Effect.sync(() => {
       branchConfirmedUnder.delete(cwd);
       headGenerations.set(cwd, (headGenerations.get(cwd) ?? 0) + 1);
     });
     const publish = retryCheckedOutRef(cwd, publishCheckedOutRef(cwd));
     const reconcile = retryCheckedOutRef(cwd, reconcileCheckedOutRef(cwd));
+    const recover = invalidateHeadConfirmation.pipe(
+      Effect.andThen(publish),
+      Effect.andThen(reconcile),
+    );
     // Git replaces HEAD by renaming HEAD.lock, which a watch on the file itself would lose.
-    yield* fs
+    const updates = fs
       .watch(headDirectory, {
         onReady: () => markReady(headDirectory),
       })
@@ -1297,8 +1295,6 @@ export const make = Effect.gen(function* () {
             (merged, dir) => Stream.merge(merged, watchReftable(dir), { haltStrategy: "left" }),
             headEvents,
           ),
-        (events) =>
-          recoveries ? Stream.merge(events, recoveries, { haltStrategy: "left" }) : events,
         // On arrival: the cache keeps the old branch until reads below land, and they can retry.
         Stream.tap(() => invalidateHeadConfirmation),
         // A rebase moves HEAD many times; refresh once for whatever arrived during a refresh.
@@ -1307,13 +1303,17 @@ export const make = Effect.gen(function* () {
         // Detailed status waits behind its own reads; the branch keeps up on the stage above.
         Stream.buffer({ capacity: 1, strategy: "sliding" }),
         Stream.runForEach(() => reconcile),
-        // A failed reopen ends the watch before the recovery signal for surviving watches.
-        Effect.tapError(() =>
-          watchWorker && (readyDirs.has(headDirectory) || readiness.timedOut)
-            ? invalidateHeadConfirmation.pipe(Effect.andThen(publish), Effect.andThen(reconcile))
-            : Effect.void,
-        ),
       );
+    // A recovery completes both reads before taking the next dirty signal for this checkout.
+    const watched = gaps
+      ? Effect.raceFirst(updates, Effect.forever(Queue.take(gaps).pipe(Effect.andThen(recover))))
+      : updates;
+    // A failed reopen ends the watch before the recovery signal for surviving watches.
+    yield* watched.pipe(
+      Effect.tapError(() =>
+        watchWorker && (readyDirs.has(headDirectory) || readiness.timedOut) ? recover : Effect.void,
+      ),
+    );
   });
 
   const retainHeadWatcher = Effect.fn("VcsStatusBroadcaster.retainHeadWatcher")(function* (

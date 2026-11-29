@@ -141,17 +141,22 @@ it.effect("VCS subscriptions release and recover across a stalled watch worker",
     first.onMessage({ type: "closed", id: abandonedId });
     const replacementId = yield* nextOpen(repo);
     assert.notEqual(replacementId, abandonedId);
+    const recovery = yield* Queue.take(otherWatch.seen).pipe(
+      Effect.timeoutOption("1 millis"),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* TestClock.adjust("1 millis");
+    const recovered = Option.getOrThrow(yield* Fiber.join(recovery));
+    assert.equal(
+      recovered._tag === "localUpdated" && recovered.local.refName,
+      "missed-during-close",
+    );
     first.onMessage({ type: "opened", id: abandonedId });
     assert.isUndefined(worker.watchEpoch());
     first.onMessage({ type: "opened", id: replacementId });
     assert.equal(worker.watchEpoch(), 1);
     const lateReady = yield* Queue.take(replacement.seen);
     assert.equal(lateReady._tag === "localUpdated" && lateReady.local.refName, "late-ready");
-    const recovered = yield* Queue.take(otherWatch.seen);
-    assert.equal(
-      recovered._tag === "localUpdated" && recovered.local.refName,
-      "missed-during-close",
-    );
     assert.equal(yield* Queue.size(commands), 0);
 
     first.onExit(1);
@@ -234,9 +239,11 @@ it.effect("filters before rename stats and reconciles once after a burst of quic
     const head = path.join(gitDir, "HEAD");
     yield* fs.writeFileString(head, "ref: refs/heads/main\n");
     const gitDirInfo = yield* fs.stat(gitDir);
-    const started = yield* Deferred.make<void>();
-    const finishStat = yield* Deferred.make<void>();
+    let started = yield* Deferred.make<void>();
+    let finishStat = yield* Deferred.make<void>();
+    const overflowed = yield* Deferred.make<void>();
     const statPaths: string[] = [];
+    const checkedDirs: string[] = [];
     const commands = yield* Queue.unbounded<Command>();
     const port = yield* Deferred.make<WorkerHandlers>();
     const worker = yield* VcsWatchWorker.make((_, handlers) => {
@@ -252,6 +259,10 @@ it.effect("filters before rename stats and reconciles once after a burst of quic
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, {
         ...fs,
+        exists: (filename) => {
+          checkedDirs.push(filename);
+          return fs.exists(filename);
+        },
         stat: (filename) => {
           statPaths.push(filename);
           const read = fs.stat(filename);
@@ -266,10 +277,13 @@ it.effect("filters before rename stats and reconciles once after a burst of quic
     );
     const events = yield* Queue.unbounded<FileSystem.WatchEvent>();
     let recoveries = 0;
-    const survivor = worker.backend("head", () => {
-      recoveries += 1;
+    const survivor = worker.backend("head", {
+      onRecovery: () => {
+        recoveries += 1;
+      },
+      onOverflow: () => Deferred.doneUnsafe(overflowed, Effect.void),
     });
-    yield* Option.getOrThrow(survivor.register(gitDir, gitDirInfo)).pipe(
+    const watched = yield* Option.getOrThrow(survivor.register(gitDir, gitDirInfo)).pipe(
       Stream.runForEach((event) => Queue.offer(events, event)),
       Effect.forkScoped,
     );
@@ -286,6 +300,15 @@ it.effect("filters before rename stats and reconciles once after a burst of quic
     yield* Deferred.succeed(finishStat, undefined);
     assert.deepEqual(yield* Queue.take(events), { _tag: "Create", path: "HEAD" });
     assert.deepEqual(yield* Queue.take(events), { _tag: "Update", path: "index" });
+    handlers.onMessage({
+      type: "event",
+      id: open.id,
+      event: "rename",
+      filename: path.basename(gitDir),
+    });
+    handlers.onMessage({ type: "event", id: open.id, event: "change", filename: "HEAD" });
+    assert.deepEqual(yield* Queue.take(events), { _tag: "Update", path: "HEAD" });
+    assert.deepEqual(statPaths, [head, gitDir]);
 
     const transientWatch = Option.getOrThrow(worker.backend("head").register(gitDir, gitDirInfo));
     const opened = Effect.gen(function* () {
@@ -305,5 +328,35 @@ it.effect("filters before rename stats and reconciles once after a burst of quic
     assert.deepEqual(yield* Queue.take(commands), { type: "close", id: second.id });
     handlers.onMessage({ type: "closed", id: second.id });
     assert.equal(recoveries, 1);
+
+    started = yield* Deferred.make<void>();
+    finishStat = yield* Deferred.make<void>();
+    handlers.onMessage({ type: "event", id: open.id, event: "rename", filename: "HEAD" });
+    yield* Deferred.await(started);
+    for (let index = 0; index < 64; index += 1) {
+      handlers.onMessage({ type: "event", id: open.id, event: "change", filename: "index" });
+    }
+    yield* Deferred.await(overflowed);
+    assert.deepEqual(checkedDirs, [gitDir]);
+    assert.equal(yield* Queue.size(events), 0);
+
+    started = yield* Deferred.make<void>();
+    finishStat = yield* Deferred.make<void>();
+    handlers.onMessage({ type: "event", id: open.id, event: "rename", filename: "HEAD" });
+    yield* Deferred.await(started);
+    handlers.onMessage({ type: "event", id: open.id, event: "change", filename: "index" });
+    handlers.onMessage({
+      type: "failed",
+      id: open.id,
+      error: { code: "ENOENT", message: "worktree removed" },
+    });
+    const terminal = yield* Fiber.await(watched).pipe(
+      Effect.timeoutOption("1 millis"),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* TestClock.adjust("1 millis");
+    const stopped = Option.getOrThrow(yield* Fiber.join(terminal));
+    assert(Exit.isFailure(stopped));
+    assert.equal(yield* Queue.size(events), 0);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
