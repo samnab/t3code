@@ -1,0 +1,409 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Native Git watches need their own event loop.
+import * as NodeWorkerThreads from "node:worker_threads";
+
+import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import type * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+
+export const WATCH_READY_TIMEOUT = Duration.seconds(2);
+
+type Open = {
+  readonly type: "open";
+  readonly id: number;
+  readonly path: string;
+  readonly recursive: boolean;
+};
+type Close = { readonly type: "close"; readonly id: number };
+type Operation = Open | Close;
+type Command = Operation | { readonly type: "shutdown" };
+
+type WatchEvent = {
+  readonly type: "event";
+  readonly id: number;
+  readonly event: "change" | "rename";
+  readonly filename: string;
+};
+type WatchFailure = { readonly code: string | undefined; readonly message: string };
+type Message =
+  | WatchEvent
+  | { readonly type: "opened"; readonly id: number }
+  | { readonly type: "closed"; readonly id: number }
+  | { readonly type: "ended"; readonly id: number }
+  | { readonly type: "openFailed" | "failed"; readonly id: number; readonly error: WatchFailure };
+
+// Built-ins only so the same worker starts from the Node, Electron and SEA bundles.
+const workerSource = `
+const { watch } = require("node:fs");
+const { parentPort } = require("node:worker_threads");
+const watches = new Map();
+const send = (message) => parentPort.postMessage(message);
+const describe = (error) => ({ code: error.code, message: error.message });
+
+const close = (id) => {
+  const watcher = watches.get(id);
+  watches.delete(id);
+  watcher?.close();
+};
+
+parentPort.on("message", (message) => {
+  const { id } = message;
+  switch (message.type) {
+    case "open": {
+      let watcher;
+      try {
+        watcher = watch(message.path, { recursive: message.recursive }, (event, filename) => {
+          if (filename && watches.has(id)) send({ type: "event", id, event, filename });
+        });
+      } catch (error) {
+        send({ type: "openFailed", id, error: describe(error) });
+        return;
+      }
+      watches.set(id, watcher);
+      watcher.on("error", (error) => send({ type: "failed", id, error: describe(error) }));
+      watcher.on("close", () => {
+        if (watches.delete(id)) send({ type: "ended", id });
+      });
+      // FSEvents registers asynchronously after the callbacks are installed.
+      send({ type: "opened", id });
+      return;
+    }
+    case "close":
+      close(id);
+      send({ type: "closed", id });
+      return;
+    case "shutdown":
+      for (const id of watches.keys()) close(id);
+      parentPort.close();
+  }
+});
+`;
+
+interface WorkerHandlers {
+  readonly onMessage: (message: Message) => void;
+  readonly onError: (error: Error) => void;
+  readonly onExit: (code: number) => void;
+}
+
+interface WorkerPort {
+  readonly postMessage: (
+    message: Command,
+    transferList: ReadonlyArray<NodeWorkerThreads.Transferable>,
+  ) => void;
+  readonly ref: () => void;
+  readonly unref: () => void;
+}
+
+const startNodeWorker = (source: string, handlers: WorkerHandlers): WorkerPort =>
+  new NodeWorkerThreads.Worker(source, { eval: true })
+    .on("message", handlers.onMessage)
+    .on("error", handlers.onError)
+    .on("exit", handlers.onExit);
+
+interface WorkerGeneration {
+  readonly id: number;
+  readonly port: WorkerPort;
+  readonly exited: Deferred.Deferred<void>;
+}
+
+interface Registration {
+  readonly request: Open;
+  readonly events: Queue.Queue<WatchEvent, PlatformError.PlatformError | Cause.Done>;
+  readonly onReady: (() => void) | undefined;
+  opened: boolean;
+}
+
+export class VcsWatchWorker extends Context.Service<
+  VcsWatchWorker,
+  {
+    readonly backend: FileSystem.WatchBackend["Service"];
+    readonly watchEpoch: () => number | undefined;
+    readonly onRecovery: (reconcile: () => void) => Effect.Effect<void, never, Scope.Scope>;
+  }
+>()("t3/vcs/VcsWatchWorker") {}
+
+export const make = Effect.fn("VcsWatchWorker.make")(function* (
+  startWorker: (source: string, handlers: WorkerHandlers) => WorkerPort = startNodeWorker,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const runFork = Effect.runForkWith(yield* Effect.context<never>());
+  const registrations = new Map<number, Registration>();
+  const pendingOpens = new Set<number>();
+  const pendingCloses = new Set<number>();
+  const recoveryListeners = new Set<() => void>();
+  let worker: WorkerGeneration | undefined;
+  let active: Operation | undefined;
+  let watchdog: Fiber.Fiber<void> | undefined;
+  let retry: Fiber.Fiber<void> | undefined;
+  let stopping = false;
+  let healthy = true;
+  let epoch = 0;
+  let nextWorkerId = 0;
+  let nextRegistrationId = 0;
+  let retryMs = 1_000;
+
+  function invalidateWatches() {
+    if (!healthy) return;
+    healthy = false;
+    epoch += 1;
+  }
+
+  function clearOperation() {
+    watchdog?.interruptUnsafe();
+    watchdog = undefined;
+    active = undefined;
+  }
+
+  function scheduleRetry() {
+    if (registrations.size === 0) return;
+    const delay = retryMs;
+    retryMs = Math.min(delay * 2, 30_000);
+    retry = runFork(
+      Effect.sleep(delay).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            retry = undefined;
+            dispatch();
+          }),
+        ),
+      ),
+    );
+  }
+
+  function start() {
+    const id = ++nextWorkerId;
+    const exited = Deferred.makeUnsafe<void>();
+    try {
+      const port = startWorker(workerSource, {
+        onMessage: (message) => {
+          if (!stopping && worker?.id === id) onMessage(message);
+        },
+        onError: () => {
+          if (stopping || worker?.id !== id) return;
+          invalidateWatches();
+          runFork(Effect.logWarning("VCS watch worker failed", { workerGeneration: id }));
+        },
+        onExit: (code) => {
+          Deferred.doneUnsafe(exited, Effect.void);
+          if (stopping || worker?.id !== id) return;
+          worker = undefined;
+          clearOperation();
+          invalidateWatches();
+          pendingCloses.clear();
+          for (const [id, registration] of registrations) {
+            registration.opened = false;
+            pendingOpens.add(id);
+          }
+          runFork(Effect.logWarning("VCS watch worker exited", { code, workerGeneration: id }));
+          scheduleRetry();
+        },
+      });
+      worker = { id, port, exited };
+    } catch {
+      invalidateWatches();
+      runFork(Effect.logWarning("VCS watch worker could not start", { workerGeneration: id }));
+      scheduleRetry();
+    }
+  }
+
+  function dispatch() {
+    if (stopping || retry) return;
+    if (!worker && registrations.size > 0) start();
+    if (!worker) return;
+    if (registrations.size > 0) worker.port.ref();
+    else worker.port.unref();
+    if (active) return;
+
+    const close = pendingCloses.values().next().value;
+    const open = pendingOpens.values().next().value;
+    let operation: Operation | undefined;
+    if (close !== undefined) {
+      pendingCloses.delete(close);
+      operation = { type: "close", id: close };
+    } else if (open !== undefined) {
+      pendingOpens.delete(open);
+      operation = registrations.get(open)?.request;
+    }
+    if (!operation) {
+      retryMs = 1_000;
+      if (!healthy) {
+        healthy = true;
+        for (const reconcile of recoveryListeners) reconcile();
+      }
+      return;
+    }
+
+    // A close may stall the entire worker. Keep queued demand here so cancellation can remove it.
+    active = operation;
+    const generation = worker.id;
+    watchdog = runFork(
+      Effect.sleep(WATCH_READY_TIMEOUT).pipe(
+        Effect.andThen(
+          Effect.suspend(() => {
+            if (active !== operation || worker?.id !== generation || stopping) return Effect.void;
+            invalidateWatches();
+            return Effect.logWarning("VCS watch worker operation is slow", {
+              operation: operation.type,
+              workerGeneration: generation,
+            });
+          }),
+        ),
+      ),
+    );
+    worker.port.postMessage(operation, []);
+  }
+
+  function release(id: number) {
+    const registration = registrations.get(id);
+    if (!registration) return;
+    registrations.delete(id);
+    pendingOpens.delete(id);
+    if (registration.opened) pendingCloses.add(id);
+    dispatch();
+  }
+
+  function onMessage(message: Message) {
+    const { id } = message;
+    const registration = registrations.get(id);
+    switch (message.type) {
+      case "event":
+        if (registration?.opened) Queue.offerUnsafe(registration.events, message);
+        return;
+      case "opened":
+      case "openFailed":
+        if (active?.type !== "open" || active.id !== id) return;
+        clearOperation();
+        if (message.type === "opened") {
+          if (registration) {
+            registration.opened = true;
+            registration.onReady?.();
+          } else {
+            pendingCloses.add(id);
+          }
+          dispatch();
+          return;
+        }
+        break;
+      case "closed":
+        if (active?.type !== "close" || active.id !== id) return;
+        clearOperation();
+        dispatch();
+        return;
+      case "ended":
+        if (registration) {
+          registration.opened = false;
+          Queue.endUnsafe(registration.events);
+          release(id);
+        }
+        return;
+      case "failed":
+        break;
+    }
+    if (registration) {
+      Queue.failCauseUnsafe(
+        registration.events,
+        Cause.fail(
+          PlatformError.systemError({
+            _tag: message.error.code === "ENOENT" ? "NotFound" : "Unknown",
+            module: "FileSystem",
+            method: "watch",
+            pathOrDescriptor: registration.request.path,
+            cause: message.error.message,
+          }),
+        ),
+      );
+      release(id);
+    } else {
+      dispatch();
+    }
+  }
+
+  yield* Effect.addFinalizer(() =>
+    Effect.suspend(() => {
+      stopping = true;
+      clearOperation();
+      retry?.interruptUnsafe();
+      for (const registration of registrations.values()) Queue.endUnsafe(registration.events);
+      registrations.clear();
+      pendingOpens.clear();
+      pendingCloses.clear();
+      recoveryListeners.clear();
+      const current = worker;
+      worker = undefined;
+      if (!current) return Effect.void;
+      current.port.unref();
+      current.port.postMessage({ type: "shutdown" }, []);
+      return Deferred.await(current.exited).pipe(
+        Effect.timeoutOption(Duration.seconds(1)),
+        Effect.asVoid,
+      );
+    }),
+  );
+
+  return VcsWatchWorker.of({
+    backend: {
+      register: (target, stat, options) => {
+        const directory = stat.type === "Directory" ? target : path.dirname(target);
+        return Option.some(
+          Stream.callback<WatchEvent, PlatformError.PlatformError>((events) =>
+            Effect.acquireRelease(
+              Effect.sync(() => {
+                const id = ++nextRegistrationId;
+                if (stopping) {
+                  Queue.endUnsafe(events);
+                  return id;
+                }
+                registrations.set(id, {
+                  request: {
+                    type: "open",
+                    id,
+                    path: target,
+                    recursive: options?.recursive ?? false,
+                  },
+                  events,
+                  onReady: options?.onReady,
+                  opened: false,
+                });
+                pendingOpens.add(id);
+                dispatch();
+                return id;
+              }),
+              (id) => Effect.sync(() => release(id)),
+            ),
+          ).pipe(
+            Stream.mapEffect(({ event, filename }): Effect.Effect<FileSystem.WatchEvent> =>
+              event === "change"
+                ? Effect.succeed({ _tag: "Update", path: filename })
+                : fs.stat(path.resolve(directory, filename)).pipe(
+                    Effect.match({
+                      onSuccess: () => ({ _tag: "Create", path: filename }),
+                      onFailure: () => ({ _tag: "Remove", path: filename }),
+                    }),
+                  ),
+            ),
+          ),
+        );
+      },
+    },
+    watchEpoch: () => (healthy && !stopping ? epoch : undefined),
+    onRecovery: Effect.fn("VcsWatchWorker.onRecovery")((reconcile: () => void) =>
+      Effect.acquireRelease(
+        Effect.sync(() => recoveryListeners.add(reconcile)),
+        () => Effect.sync(() => recoveryListeners.delete(reconcile)),
+      ).pipe(Effect.asVoid),
+    ),
+  });
+});
+
+export const layer = Layer.effect(VcsWatchWorker, make());

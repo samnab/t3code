@@ -10,8 +10,10 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
@@ -39,6 +41,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
+import * as VcsWatchWorker from "./VcsWatchWorker.ts";
 
 const VCS_STATUS_REFRESH_FAILURE_BASE_DELAY = Duration.seconds(30);
 const VCS_STATUS_REFRESH_FAILURE_MAX_DELAY = Duration.minutes(15);
@@ -158,9 +161,15 @@ interface CachedVcsStatus {
   readonly remote: CachedRemoteStatus | null;
 }
 
+interface HeadWatchReadiness {
+  readonly ready: Deferred.Deferred<void>;
+  readonly gaps: Queue.Queue<void> | undefined;
+  timedOut: boolean;
+}
+
 interface ActiveHeadWatcher {
   readonly fiber: Fiber.Fiber<void, never>;
-  readonly ready: Deferred.Deferred<void>;
+  readonly readiness: HeadWatchReadiness;
   readonly subscriberCount: number;
 }
 
@@ -264,6 +273,9 @@ export const make = Effect.gen(function* () {
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const watchWorker = Option.getOrUndefined(
+    yield* Effect.serviceOption(VcsWatchWorker.VcsWatchWorker),
+  );
   const changesPubSub = yield* Effect.acquireRelease(
     PubSub.unbounded<VcsStatusChange>(),
     (pubsub) => PubSub.shutdown(pubsub),
@@ -483,7 +495,11 @@ export const make = Effect.gen(function* () {
 
   // A branch read while a HEAD watch was ready stays current for that watch's lifetime: any
   // checkout after it reaches the cache through the watch. A reconnect burst then forks git once.
-  const branchConfirmedUnder = new Map<string, Fiber.Fiber<void, never>>();
+  const branchConfirmedUnder = new Map<
+    string,
+    { readonly fiber: Fiber.Fiber<void, never>; readonly epoch: number }
+  >();
+  const watchEpoch = () => (watchWorker ? watchWorker.watchEpoch() : 0);
   // Bumped on every HEAD event, so a read that a checkout overtook cannot confirm its branch.
   const headGenerations = new Map<string, number>();
   const readyHeadWatch = (cwd: string) =>
@@ -492,40 +508,53 @@ export const make = Effect.gen(function* () {
         const watcher = watchers.get(cwd);
         return watcher &&
           watcher.fiber.pollUnsafe() === undefined &&
-          Deferred.isDoneUnsafe(watcher.ready)
+          Deferred.isDoneUnsafe(watcher.readiness.ready)
           ? watcher.fiber
           : undefined;
       }),
     );
 
   const getOrLoadLocalStatusUnlocked = Effect.fn("VcsStatusBroadcaster.getOrLoadLocalStatus")(
-    function* (cwd: string) {
-      const watch = yield* readyHeadWatch(cwd);
+    function* (cwd: string, forceFresh = false) {
+      const epoch = watchEpoch();
+      const watch = epoch === undefined ? undefined : yield* readyHeadWatch(cwd);
       const generation = headGenerations.get(cwd);
       const confirm = <A>(value: A) => {
-        if (watch !== undefined && headGenerations.get(cwd) === generation) {
-          branchConfirmedUnder.set(cwd, watch);
+        if (
+          watch !== undefined &&
+          epoch !== undefined &&
+          headGenerations.get(cwd) === generation &&
+          watchEpoch() === epoch
+        ) {
+          branchConfirmedUnder.set(cwd, { fiber: watch, epoch });
         }
         return value;
       };
       const cached = yield* getCachedStatus(cwd);
-      if (cached?.local) {
+      if (!forceFresh && cached?.local) {
         if (cached.local.includesBranchChanges || !wantsBranchChanges(cwd)) {
-          if (watch !== undefined && branchConfirmedUnder.get(cwd) === watch) {
+          const confirmation = branchConfirmedUnder.get(cwd);
+          if (
+            watch !== undefined &&
+            confirmation?.fiber === watch &&
+            confirmation.epoch === epoch &&
+            watchEpoch() === epoch
+          ) {
             return cached.local.value;
           }
           const branch = yield* workflow.currentBranch(cwd);
           if (branch === cached.local.value.refName) return confirm(cached.local.value);
         }
-        yield* workflow.invalidateLocalStatus(cwd);
-        return confirm(yield* loadLocalStatus(cwd, { publish: true }));
       }
-      return confirm(yield* loadLocalStatus(cwd));
+      if (forceFresh || cached?.local) {
+        yield* workflow.invalidateLocalStatus(cwd);
+      }
+      return confirm(yield* loadLocalStatus(cwd, { publish: !!cached?.local }));
     },
   );
 
-  const getOrLoadLocalStatus = (cwd: string) =>
-    localRefreshLocks.withLock(cwd, getOrLoadLocalStatusUnlocked(cwd));
+  const getOrLoadLocalStatus = (cwd: string, forceFresh = false) =>
+    localRefreshLocks.withLock(cwd, getOrLoadLocalStatusUnlocked(cwd, forceFresh));
 
   const getStatusParts = Effect.fn("VcsStatusBroadcaster.getStatusParts")(function* (cwd: string) {
     const cached = yield* getCachedStatus(cwd);
@@ -1091,12 +1120,12 @@ export const make = Effect.gen(function* () {
 
   // Keep cache invalidation serialized with detailed reads and refreshes.
   const refreshBranchStatusCore = Effect.fn("VcsStatusBroadcaster.refreshBranchStatusCore")(
-    (cwd: string) =>
+    (cwd: string, forceFresh = false) =>
       localRefreshLocks.withLock(
         cwd,
         Effect.gen(function* () {
           if (detailedSubscribers.has(cwd)) {
-            const local = yield* getOrLoadLocalStatusUnlocked(cwd);
+            const local = yield* getOrLoadLocalStatusUnlocked(cwd, forceFresh);
             return (
               branches.get(cwd) ?? { refName: local.refName, isRepo: local.isRepo, revision: 0 }
             );
@@ -1154,7 +1183,7 @@ export const make = Effect.gen(function* () {
     );
 
   // Runs for the subscription lifetime, so tracing would leave a span open indefinitely.
-  const watchHead = Effect.fnUntraced(function* (cwd: string, ready: Deferred.Deferred<void>) {
+  const watchHead = Effect.fnUntraced(function* (cwd: string, readiness: HeadWatchReadiness) {
     const headPath = yield* workflow.headPath(cwd);
     if (headPath === null) return;
     const headDirectory = path.dirname(headPath);
@@ -1173,13 +1202,31 @@ export const make = Effect.gen(function* () {
       );
       if (common && common !== headReftable && (yield* isDir(common))) reftableDirs.push(common);
     }
+    const { ready, gaps } = readiness;
+    if (watchWorker && gaps) {
+      yield* watchWorker.onRecovery(() => {
+        if (Deferred.isDoneUnsafe(ready)) Queue.offerUnsafe(gaps, undefined);
+      });
+    }
+    const withWatchBackend = (events: ReturnType<typeof fs.watch>) =>
+      watchWorker
+        ? Stream.provideService(events, FileSystem.WatchBackend, watchWorker.backend)
+        : events;
     const readyDirs = new Set<string>();
     const markReady = (dir: string) => {
       readyDirs.add(dir);
-      if (readyDirs.size >= 1 + reftableDirs.length) Deferred.doneUnsafe(ready, Exit.void);
+      if (
+        readyDirs.size === 1 + reftableDirs.length &&
+        Deferred.doneUnsafe(ready, Effect.void) &&
+        readiness.timedOut &&
+        gaps
+      ) {
+        Queue.offerUnsafe(gaps, undefined);
+      }
     };
     const watchReftable = (dir: string) =>
       fs.watch(dir, { onReady: () => markReady(dir) }).pipe(
+        withWatchBackend,
         Stream.takeUntilEffect((e) =>
           e._tag === "Remove"
             ? fs.exists(dir).pipe(Effect.map((ok) => !ok))
@@ -1204,12 +1251,25 @@ export const make = Effect.gen(function* () {
         ),
         Stream.ensuring(Effect.sync(() => markReady(dir))),
       );
+    let lastReconciledEpoch: number | undefined;
+    const recoveries =
+      watchWorker && gaps
+        ? Stream.fromQueue(gaps).pipe(
+            Stream.filter(() => {
+              const epoch = watchWorker.watchEpoch();
+              if (epoch === undefined || epoch === lastReconciledEpoch) return false;
+              lastReconciledEpoch = epoch;
+              return true;
+            }),
+          )
+        : undefined;
     // Git replaces HEAD by renaming HEAD.lock, which a watch on the file itself would lose.
     yield* fs
       .watch(headDirectory, {
         onReady: () => markReady(headDirectory),
       })
       .pipe(
+        withWatchBackend,
         // On Windows a watch outlives its deleted directory and reports it ~150k times a second.
         Stream.takeUntilEffect((event) =>
           event._tag === "Remove"
@@ -1230,6 +1290,8 @@ export const make = Effect.gen(function* () {
             (merged, dir) => Stream.merge(merged, watchReftable(dir), { haltStrategy: "left" }),
             headEvents,
           ),
+        (events) =>
+          recoveries ? Stream.merge(events, recoveries, { haltStrategy: "left" }) : events,
         // On arrival: the cache keeps the old branch until reads below land, and they can retry.
         Stream.tap(() =>
           Effect.sync(() => {
@@ -1244,24 +1306,29 @@ export const make = Effect.gen(function* () {
         Stream.buffer({ capacity: 1, strategy: "sliding" }),
         Stream.runForEach(() => retryCheckedOutRef(cwd, reconcileCheckedOutRef(cwd))),
       );
-  });
+  }, Effect.scoped);
 
   const retainHeadWatcher = Effect.fn("VcsStatusBroadcaster.retainHeadWatcher")(function* (
     cwd: string,
   ) {
-    const ready = yield* SynchronizedRef.modifyEffect(headWatchersRef, (activeWatchers) => {
+    return yield* SynchronizedRef.modifyEffect(headWatchersRef, (activeWatchers) => {
       const existing = activeWatchers.get(cwd);
       if (existing && existing.fiber.pollUnsafe() === undefined) {
         const nextWatchers = new Map(activeWatchers).set(cwd, {
           ...existing,
           subscriberCount: existing.subscriberCount + 1,
         });
-        return Effect.succeed([existing.ready, nextWatchers] as const);
+        return Effect.succeed([existing.readiness, nextWatchers] as const);
       }
       // A watch that ended, say before the repository existed, restarts for everyone holding it.
       return Effect.gen(function* () {
         const ready = yield* Deferred.make<void>();
-        const fiber = yield* watchHead(cwd, ready).pipe(
+        const readiness: HeadWatchReadiness = {
+          ready,
+          gaps: watchWorker ? yield* Queue.sliding<void>(1) : undefined,
+          timedOut: false,
+        };
+        const fiber = yield* watchHead(cwd, readiness).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("VCS HEAD watch failed", {
               cwdLength: cwd.length,
@@ -1274,13 +1341,12 @@ export const make = Effect.gen(function* () {
         );
         const nextWatchers = new Map(activeWatchers).set(cwd, {
           fiber,
-          ready,
+          readiness,
           subscriberCount: (existing?.subscriberCount ?? 0) + 1,
         });
-        return [ready, nextWatchers] as const;
+        return [readiness, nextWatchers] as const;
       });
     });
-    yield* Deferred.await(ready);
   });
 
   const releaseHeadWatcher = Effect.fn("VcsStatusBroadcaster.releaseHeadWatcher")(function* (
@@ -1296,13 +1362,36 @@ export const make = Effect.gen(function* () {
       }
       nextWatchers.delete(cwd);
       // In this step, so a watch that registers next for cwd cannot lose its generation.
-      if (branchConfirmedUnder.get(cwd) === existing.fiber) branchConfirmedUnder.delete(cwd);
+      if (branchConfirmedUnder.get(cwd)?.fiber === existing.fiber) branchConfirmedUnder.delete(cwd);
       headGenerations.delete(cwd);
       return [existing.fiber, nextWatchers] as const;
     });
     if (watcherToInterrupt) {
       yield* Fiber.interrupt(watcherToInterrupt).pipe(Effect.ignore);
     }
+  });
+
+  const acquireReadyHeadWatch = Effect.fn("VcsStatusBroadcaster.acquireReadyHeadWatch")(function* (
+    cwd: string,
+  ) {
+    const readiness = yield* Effect.acquireRelease(retainHeadWatcher(cwd), () =>
+      releaseHeadWatcher(cwd),
+    );
+    const ready = Deferred.await(readiness.ready);
+    if (!watchWorker) {
+      yield* ready;
+      return true;
+    }
+    if (
+      Option.isSome(yield* ready.pipe(Effect.timeoutOption(VcsWatchWorker.WATCH_READY_TIMEOUT)))
+    ) {
+      return watchWorker.watchEpoch() !== undefined;
+    }
+    readiness.timedOut = true;
+    if (readiness.gaps && Deferred.isDoneUnsafe(readiness.ready)) {
+      Queue.offerUnsafe(readiness.gaps, undefined);
+    }
+    return false;
   });
 
   const streamStatus: VcsStatusBroadcaster["Service"]["streamStatus"] = (input) =>
@@ -1324,8 +1413,8 @@ export const make = Effect.gen(function* () {
         if (input.includeRemote !== false) yield* acquireBranchChangesDemand(cwd);
         const subscription = yield* PubSub.subscribe(changesPubSub);
         // Watch before reading so a checkout in between still publishes.
-        yield* Effect.acquireRelease(retainHeadWatcher(cwd), () => releaseHeadWatcher(cwd));
-        const initialLocal = yield* getOrLoadLocalStatus(cwd);
+        const watchReady = yield* acquireReadyHeadWatch(cwd);
+        const initialLocal = yield* getOrLoadLocalStatus(cwd, !watchReady);
         const cachedStatus = yield* getCachedStatus(cwd);
         const initialRemote = cachedStatus?.remote?.value ?? null;
         if (input.includeRemote !== false) {
@@ -1381,8 +1470,8 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const cwd = yield* withFileSystem(normalizeCwd(input.cwd));
         const subscription = yield* PubSub.subscribe(branchChangesPubSub);
-        yield* Effect.acquireRelease(retainHeadWatcher(cwd), () => releaseHeadWatcher(cwd));
-        const branch = yield* refreshBranchStatusCore(cwd);
+        const watchReady = yield* acquireReadyHeadWatch(cwd);
+        const branch = yield* refreshBranchStatusCore(cwd, !watchReady);
         return Stream.concat(
           Stream.make({ refName: branch.refName, isRepo: branch.isRepo }),
           Stream.fromSubscription(subscription).pipe(
