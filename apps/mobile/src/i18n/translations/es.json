@@ -5858,5 +5858,11 @@
   "5d9bc70d1cb3b596": "{count} máquinas casi no tienen espacio en disco",
   "7bb6d3c4fe5cea0f": "{count} máquinas están sobrecargadas",
   "b48a4b390016a4f0": "Usa {usage} mientras la memoria ralentiza los agentes. Detenerlo ayuda al resto.",
-  "0d23483df1d6fc87": "Usa {usage} mientras esta máquina está sobrecargada. Detenerlo ayuda al resto."
+  "0d23483df1d6fc87": "Usa {usage} mientras esta máquina está sobrecargada. Detenerlo ayuda al resto.",
+  "2f146a88a5682059": "{environment}: sin conexión",
+  "c3ee5ae2d920d677": "{environment}: este entorno no lo admite",
+  "e671dfe63df52465": "{environment}: registrado",
+  "fce08eb6faabfba6": "{environment}: este entorno no tiene clave push",
+  "a3afe3a4feb62a13": "{environment}: aún sin registrar",
+  "e869f2982486a648": "Cada entorno conectado las envía a este dispositivo"
 }

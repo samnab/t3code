@@ -42,6 +42,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as DirectPush from "../push/DirectPush.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
 
 const THREAD_ID = ThreadId.make("relay-thread");
@@ -169,6 +170,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly respond?: (attempt: number) => Response;
     readonly failSecretRead?: (name: string) => boolean;
     readonly linked?: boolean;
+    readonly directPublish?: DirectPush.DirectPush["Service"]["publish"];
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
@@ -314,7 +316,15 @@ const makeTestRelay = Effect.fnUntraced(function* (
     deletedAt: null,
   };
   const relay = yield* AgentAwarenessRelay.make.pipe(
-    Effect.provide(EnvironmentKeys.layer),
+    Effect.provide(
+      Layer.merge(
+        EnvironmentKeys.layer,
+        Layer.mock(DirectPush.DirectPush)({
+          isConfigured: Effect.succeed(options.directPublish !== undefined),
+          ...(options.directPublish === undefined ? {} : { publish: options.directPublish }),
+        }),
+      ),
+    ),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
     Effect.provideService(ServerEnvironment.ServerEnvironment, {
@@ -341,6 +351,36 @@ const makeTestRelay = Effect.fnUntraced(function* (
 });
 
 describe("AgentAwarenessRelay", () => {
+  it.effect("publishes active and updated thread states to direct push without a relay link", () =>
+    Effect.gen(function* () {
+      const published: Array<{ threadId: ThreadId; phase: string | null }> = [];
+      const running = shell({ status: "running" });
+      const { relay, currentShell, publications, secretReads } = yield* makeTestRelay({
+        linked: false,
+        catchUpThreads: [running],
+        directPublish: ({ threadId, state }) =>
+          Effect.sync(() => {
+            published.push({ threadId, phase: state?.phase ?? null });
+          }),
+      });
+      yield* relay.start();
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
+      yield* Ref.set(currentShell, shell({ status: "completed" }));
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+
+      assert.deepEqual(published, [
+        { threadId: THREAD_ID, phase: "running" },
+        { threadId: THREAD_ID, phase: "completed" },
+      ]);
+      assert.deepEqual(publications, []);
+      assert.isFalse(secretReads.includes(RELAY_URL_SECRET));
+      assert.isFalse(secretReads.includes(PUBLISH_AGENT_ACTIVITY_SECRET));
+    }),
+  );
+
   it.effect("publishes the parent as needing approval while its subagent waits", () =>
     Effect.gen(function* () {
       const shells = yield* Ref.make(

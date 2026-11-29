@@ -14,6 +14,7 @@ import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
+import * as DirectPush from "./push/DirectPush.ts";
 
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -32,6 +33,7 @@ import { rpcInitialItems } from "./rpcInitialItems.ts";
 import { subscribeChatGptHandoff } from "./provider/CodexChatGptHandoff.ts";
 import {
   AcpRegistryOperationError,
+  DirectPushError,
   CommandId,
   authScopeResponse,
   AuthAccessStreamError,
@@ -1475,6 +1477,7 @@ export const layerWsRpc = (
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const completionNotifications =
         yield* CompletionNotificationService.CompletionNotificationService;
+      const directPush = yield* DirectPush.DirectPush;
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
         | ThreadLaunchService.ThreadLaunchService
@@ -2060,6 +2063,14 @@ export const layerWsRpc = (
           completionNotifications.bulkOff(input, {
             requestNamespace: `client:${currentSessionId}`,
           }),
+        [WS_METHODS.pushRegisterDevice]: (input) =>
+          directPush
+            .registerDevice(input)
+            .pipe(Effect.mapError((error) => new DirectPushError({ message: error.message }))),
+        [WS_METHODS.pushUnregisterDevice]: (input) =>
+          directPush
+            .unregisterDevice(input)
+            .pipe(Effect.mapError((error) => new DirectPushError({ message: error.message }))),
         [ORCHESTRATION_V2_WS_METHODS.stopBackgroundTask]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(providerBackgroundTasks.stop(input)),

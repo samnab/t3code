@@ -5866,5 +5866,11 @@
   "5d9bc70d1cb3b596": "{count, plural, one {Na {count} maszynie prawie brak miejsca na dysku} other {Na {count} maszynach prawie brak miejsca na dysku}}",
   "7bb6d3c4fe5cea0f": "{count, plural, one {{count} maszyna jest przeciążona} few {{count} maszyny są przeciążone} many {{count} maszyn jest przeciążonych} other {{count} maszyny są przeciążone}}",
   "b48a4b390016a4f0": "Zajmuje {usage}, gdy pamięć spowalnia agentów. Zatrzymanie go pomoże pozostałym.",
-  "0d23483df1d6fc87": "Zajmuje {usage}, gdy ta maszyna jest przeciążona. Zatrzymanie go pomoże pozostałym."
+  "0d23483df1d6fc87": "Zajmuje {usage}, gdy ta maszyna jest przeciążona. Zatrzymanie go pomoże pozostałym.",
+  "2f146a88a5682059": "{environment}: offline",
+  "c3ee5ae2d920d677": "{environment}: nieobsługiwane przez to środowisko",
+  "e671dfe63df52465": "{environment}: zarejestrowano",
+  "fce08eb6faabfba6": "{environment}: brak klucza push w tym środowisku",
+  "a3afe3a4feb62a13": "{environment}: jeszcze niezarejestrowano",
+  "e869f2982486a648": "Wysyłane na to urządzenie przez każde połączone środowisko"
 }

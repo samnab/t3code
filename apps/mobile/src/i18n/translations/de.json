@@ -5864,5 +5864,11 @@
   "5d9bc70d1cb3b596": "{count} Rechnern geht der Speicherplatz aus",
   "7bb6d3c4fe5cea0f": "{count} Rechner sind überlastet",
   "b48a4b390016a4f0": "Belegt {usage}, während Arbeitsspeicher Agents ausbremst. Ihn zu stoppen hilft den übrigen.",
-  "0d23483df1d6fc87": "Belegt {usage}, während dieser Rechner überlastet ist. Ihn zu stoppen hilft den übrigen."
+  "0d23483df1d6fc87": "Belegt {usage}, während dieser Rechner überlastet ist. Ihn zu stoppen hilft den übrigen.",
+  "2f146a88a5682059": "{environment}: offline",
+  "c3ee5ae2d920d677": "{environment}: wird von dieser Umgebung nicht unterstützt",
+  "e671dfe63df52465": "{environment}: registriert",
+  "fce08eb6faabfba6": "{environment}: kein Push-Schlüssel in dieser Umgebung",
+  "a3afe3a4feb62a13": "{environment}: noch nicht registriert",
+  "e869f2982486a648": "Wird von jeder verbundenen Umgebung an dieses Gerät gesendet"
 }

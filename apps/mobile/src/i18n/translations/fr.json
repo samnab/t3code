@@ -5858,5 +5858,11 @@
   "5d9bc70d1cb3b596": "{count} machines n’ont presque plus d’espace disque",
   "7bb6d3c4fe5cea0f": "{count} machines sont surchargées",
   "b48a4b390016a4f0": "Utilise {usage} alors que la mémoire ralentit les agents. L’arrêter aide les autres.",
-  "0d23483df1d6fc87": "Utilise {usage} alors que cette machine est surchargée. L’arrêter aide les autres."
+  "0d23483df1d6fc87": "Utilise {usage} alors que cette machine est surchargée. L’arrêter aide les autres.",
+  "2f146a88a5682059": "{environment} : hors ligne",
+  "c3ee5ae2d920d677": "{environment} : non pris en charge par cet environnement",
+  "e671dfe63df52465": "{environment} : enregistré",
+  "fce08eb6faabfba6": "{environment} : aucune clé push sur cet environnement",
+  "a3afe3a4feb62a13": "{environment} : pas encore enregistré",
+  "e869f2982486a648": "Envoyées à cet appareil par chaque environnement connecté"
 }

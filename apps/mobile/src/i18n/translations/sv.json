@@ -5864,5 +5864,11 @@
   "5d9bc70d1cb3b596": "{count} datorer har nästan slut på diskutrymme",
   "7bb6d3c4fe5cea0f": "{count} datorer är överbelastade",
   "b48a4b390016a4f0": "Använder {usage} medan minnet gör agenterna långsamma. Att stoppa den hjälper resten.",
-  "0d23483df1d6fc87": "Använder {usage} medan den här datorn är överbelastad. Att stoppa den hjälper resten."
+  "0d23483df1d6fc87": "Använder {usage} medan den här datorn är överbelastad. Att stoppa den hjälper resten.",
+  "2f146a88a5682059": "{environment}: offline",
+  "c3ee5ae2d920d677": "{environment}: stöds inte av den här miljön",
+  "e671dfe63df52465": "{environment}: registrerad",
+  "fce08eb6faabfba6": "{environment}: ingen push-nyckel i den här miljön",
+  "a3afe3a4feb62a13": "{environment}: inte registrerad än",
+  "e869f2982486a648": "Skickas till den här enheten av varje ansluten miljö"
 }

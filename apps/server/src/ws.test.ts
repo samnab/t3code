@@ -1,4 +1,5 @@
 import * as CompletionNotificationService from "./orchestration-v2/CompletionNotificationService.ts";
+import * as DirectPush from "./push/DirectPush.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { WebSocket } from "@effect/platform-node/NodeWS";
@@ -840,6 +841,7 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
 // Build the production RPC layer; unrelated capabilities fail if this test calls them.
 const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(CompletionNotificationService.CompletionNotificationService)({}),
+  Layer.mock(DirectPush.DirectPush)({}),
   Layer.mock(DocumentText.DocumentText)({}),
   Layer.mock(ServerSecretStore.ServerSecretStore)({}),
   Layer.mock(SecretCheck.SecretCheck)({}),

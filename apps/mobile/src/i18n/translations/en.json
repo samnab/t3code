@@ -5866,5 +5866,11 @@
   "5d9bc70d1cb3b596": "{count} machines are almost out of disk space",
   "7bb6d3c4fe5cea0f": "{count} machines are overloaded",
   "b48a4b390016a4f0": "Using {usage} while memory is slowing agents down. Stopping it helps the rest.",
-  "0d23483df1d6fc87": "Using {usage} while this machine is overloaded. Stopping it helps the rest."
+  "0d23483df1d6fc87": "Using {usage} while this machine is overloaded. Stopping it helps the rest.",
+  "2f146a88a5682059": "{environment}: offline",
+  "c3ee5ae2d920d677": "{environment}: not supported by this environment",
+  "e671dfe63df52465": "{environment}: registered",
+  "fce08eb6faabfba6": "{environment}: no push key on this environment",
+  "a3afe3a4feb62a13": "{environment}: not registered yet",
+  "e869f2982486a648": "Sent to this device by each connected environment"
 }
