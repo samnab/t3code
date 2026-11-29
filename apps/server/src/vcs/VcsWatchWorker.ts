@@ -441,9 +441,9 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
                     PlatformError.PlatformError
                   > => {
                     if (message === "overflow") {
+                      registration.discard = Deferred.makeUnsafe();
                       return fs.exists(target).pipe(
                         Effect.flatMap((exists) => {
-                          registration.discard = Deferred.makeUnsafe();
                           if (exists || kind === "reftable") callbacks.onOverflow?.();
                           if (exists) return Effect.undefined;
                           return Effect.fail(

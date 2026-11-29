@@ -9,6 +9,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -60,6 +61,7 @@ it.effect("VCS subscriptions release and recover across a stalled watch worker",
       workingTree: { files: [], insertions: 0, deletions: 0 },
     };
     const statusByCwd = new Map<string, VcsStatusLocalResult>();
+    let beforeNextBranchRead: Effect.Effect<void> | undefined;
     const headLookups = yield* Queue.unbounded<string>();
     const broadcaster = yield* VcsStatusBroadcaster.make.pipe(
       Effect.provideService(VcsWatchWorker.VcsWatchWorker, worker),
@@ -69,7 +71,14 @@ it.effect("VCS subscriptions release and recover across a stalled watch worker",
           Layer.mock(GitWorkflowService.GitWorkflowService)({
             headPath: (cwd) =>
               Queue.offer(headLookups, cwd).pipe(Effect.as(path.join(cwd, ".git", "HEAD"))),
-            currentBranch: (cwd) => Effect.sync(() => (statusByCwd.get(cwd) ?? main).refName),
+            currentBranch: (cwd) =>
+              Effect.suspend(() => {
+                const read = Effect.sync(() => (statusByCwd.get(cwd) ?? main).refName);
+                if (cwd !== repo || !beforeNextBranchRead) return read;
+                const before = beforeNextBranchRead;
+                beforeNextBranchRead = undefined;
+                return before.pipe(Effect.andThen(read));
+              }),
             repositoryRoot: (cwd) =>
               Effect.sync(() => ((statusByCwd.get(cwd) ?? main).isRepo ? cwd : null)),
             invalidateLocalStatus: () => Effect.void,
@@ -218,8 +227,38 @@ it.effect("VCS subscriptions release and recover across a stalled watch worker",
     assert(Option.isSome(updated));
     assert.deepEqual(updated.value, [{ refName: null, isRepo: false }]);
 
-    yield* Fiber.interrupt(replacement.subscription);
+    const repoBranches = yield* Stream.toPull(broadcaster.streamBranchStatus({ cwd: repo }));
+    assert.deepEqual(yield* repoBranches, [{ refName: "rearmed", isRepo: true }]);
+    const transient = yield* Stream.runDrain(extra).pipe(Effect.forkScoped);
+    const transientId = yield* nextOpen(repo);
+    fourth.onMessage({ type: "opened", id: transientId });
+    yield* Fiber.interrupt(transient);
+    assert.deepEqual(yield* Queue.take(commands), { type: "close", id: transientId });
+
+    const recoveryStarted = yield* Deferred.make<void>();
+    beforeNextBranchRead = Deferred.succeed(recoveryStarted, undefined).pipe(
+      Effect.andThen(Effect.never),
+    );
+    fourth.onMessage({ type: "closed", id: transientId });
+    yield* Deferred.await(recoveryStarted);
+    statusByCwd.set(repo, { ...main, refName: null, isRepo: false });
+    yield* fs.remove(target, { recursive: true });
+    fourth.onMessage({
+      type: "event",
+      id: replacementId,
+      event: "rename",
+      filename: path.basename(target),
+    });
     assert.deepEqual(yield* Queue.take(commands), { type: "close", id: replacementId });
+    const vanished = yield* repoBranches.pipe(
+      Effect.timeoutOption("1 millis"),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* TestClock.adjust("1 millis");
+    assert.deepEqual(Option.getOrThrow(yield* Fiber.join(vanished)), [
+      { refName: null, isRepo: false },
+    ]);
+
     holdShutdown = true;
     const shutdown = yield* Scope.close(workerScope, Exit.void).pipe(Effect.forkScoped);
     assert.deepEqual(yield* Queue.take(commands), { type: "shutdown" });
@@ -242,6 +281,9 @@ it.effect("filters before rename stats and reconciles once after a burst of quic
     let started = yield* Deferred.make<void>();
     let finishStat = yield* Deferred.make<void>();
     const overflowed = yield* Deferred.make<void>();
+    const existenceChecked = yield* Deferred.make<void>();
+    const resumeCheck = yield* Deferred.make<void>();
+    let gitDirExists = true;
     const statPaths: string[] = [];
     const checkedDirs: string[] = [];
     const commands = yield* Queue.unbounded<Command>();
@@ -261,10 +303,28 @@ it.effect("filters before rename stats and reconciles once after a burst of quic
         ...fs,
         exists: (filename) => {
           checkedDirs.push(filename);
-          return fs.exists(filename);
+          return fs
+            .exists(filename)
+            .pipe(
+              Effect.tap(() =>
+                Deferred.succeed(existenceChecked, undefined).pipe(
+                  Effect.andThen(Deferred.await(resumeCheck)),
+                ),
+              ),
+            );
         },
         stat: (filename) => {
           statPaths.push(filename);
+          if (filename === gitDir && !gitDirExists) {
+            return Effect.fail(
+              PlatformError.systemError({
+                _tag: "NotFound",
+                module: "FileSystem",
+                method: "stat",
+                pathOrDescriptor: gitDir,
+              }),
+            );
+          }
           const read = fs.stat(filename);
           return filename === head
             ? Deferred.succeed(started, undefined).pipe(
@@ -336,8 +396,26 @@ it.effect("filters before rename stats and reconciles once after a burst of quic
     for (let index = 0; index < 64; index += 1) {
       handlers.onMessage({ type: "event", id: open.id, event: "change", filename: "index" });
     }
+    yield* Deferred.await(existenceChecked);
+    gitDirExists = false;
+    handlers.onMessage({
+      type: "event",
+      id: open.id,
+      event: "rename",
+      filename: path.basename(gitDir),
+    });
+    yield* Deferred.succeed(resumeCheck, undefined);
     yield* Deferred.await(overflowed);
     assert.deepEqual(checkedDirs, [gitDir]);
+    const removal = yield* Queue.take(events).pipe(
+      Effect.timeoutOption("1 millis"),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* TestClock.adjust("1 millis");
+    assert.deepEqual(Option.getOrThrow(yield* Fiber.join(removal)), {
+      _tag: "Remove",
+      path: gitDir,
+    });
     assert.equal(yield* Queue.size(events), 0);
 
     started = yield* Deferred.make<void>();

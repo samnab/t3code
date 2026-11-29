@@ -1268,6 +1268,7 @@ export const make = Effect.gen(function* () {
       Effect.andThen(publish),
       Effect.andThen(reconcile),
     );
+    let headDirectoryRemoved = false;
     // Git replaces HEAD by renaming HEAD.lock, which a watch on the file itself would lose.
     const updates = fs
       .watch(headDirectory, {
@@ -1278,7 +1279,12 @@ export const make = Effect.gen(function* () {
         // On Windows a watch outlives its deleted directory and reports it ~150k times a second.
         Stream.takeUntilEffect((event) =>
           event._tag === "Remove"
-            ? fs.exists(headDirectory).pipe(Effect.map((exists) => !exists))
+            ? fs.exists(headDirectory).pipe(
+                Effect.map((exists) => {
+                  headDirectoryRemoved = !exists;
+                  return headDirectoryRemoved;
+                }),
+              )
             : Effect.succeed(false),
         ),
         // Commits rewrite index; soft resets and other ref moves through HEAD unlink HEAD.lock
@@ -1308,8 +1314,9 @@ export const make = Effect.gen(function* () {
     const watched = gaps
       ? Effect.raceFirst(updates, Effect.forever(Queue.take(gaps).pipe(Effect.andThen(recover))))
       : updates;
-    // A failed reopen ends the watch before the recovery signal for surviving watches.
+    // Directory removal and failed reopens can end the watch before recovery finishes.
     yield* watched.pipe(
+      Effect.tap(() => (gaps && headDirectoryRemoved ? recover : Effect.void)),
       Effect.tapError(() =>
         watchWorker && (readyDirs.has(headDirectory) || readiness.timedOut) ? recover : Effect.void,
       ),
