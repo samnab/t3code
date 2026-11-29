@@ -99,8 +99,9 @@ describe("V2 preview upgrade", () => {
         [117, "WorkflowMailSender"],
         [118, "WorkflowPools"],
         [119, "WorkflowRunSubject"],
-        [120, "AuthDesktopPairingSessionTtl"],
-        [121, "RealtimeVoiceHistoryResume"],
+        [120, "PeerLinkReachabilityErrors"],
+        [121, "AuthDesktopPairingSessionTtl"],
+        [122, "RealtimeVoiceHistoryResume"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -243,8 +244,9 @@ describe("V2 preview upgrade", () => {
         [117, "WorkflowMailSender"],
         [118, "WorkflowPools"],
         [119, "WorkflowRunSubject"],
-        [120, "AuthDesktopPairingSessionTtl"],
-        [121, "RealtimeVoiceHistoryResume"],
+        [120, "PeerLinkReachabilityErrors"],
+        [121, "AuthDesktopPairingSessionTtl"],
+        [122, "RealtimeVoiceHistoryResume"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

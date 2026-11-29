@@ -131,8 +131,9 @@ import Migration0116 from "./Migrations/116_ForkHistoryMembership.ts";
 import Migration0117 from "./Migrations/117_WorkflowMailSender.ts";
 import Migration0118 from "./Migrations/118_WorkflowPools.ts";
 import Migration0119 from "./Migrations/119_WorkflowRunSubject.ts";
-import Migration0120 from "./Migrations/120_AuthDesktopPairingSessionTtl.ts";
-import Migration0121 from "./Migrations/121_RealtimeVoiceHistoryResume.ts";
+import Migration0120 from "./Migrations/120_PeerLinkReachabilityErrors.ts";
+import Migration0121 from "./Migrations/121_AuthDesktopPairingSessionTtl.ts";
+import Migration0122 from "./Migrations/122_RealtimeVoiceHistoryResume.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -255,9 +256,10 @@ const migrationEntries = [
   [117, "WorkflowMailSender", Migration0117],
   [118, "WorkflowPools", Migration0118],
   [119, "WorkflowRunSubject", Migration0119],
+  [120, "PeerLinkReachabilityErrors", Migration0120],
   // The ledger reconciler frees the ids used by older fork builds.
-  [120, "AuthDesktopPairingSessionTtl", Migration0120],
-  [121, "RealtimeVoiceHistoryResume", Migration0121],
+  [121, "AuthDesktopPairingSessionTtl", Migration0121],
+  [122, "RealtimeVoiceHistoryResume", Migration0122],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -355,8 +357,8 @@ const reconcileForkRenumber = Effect.fn("reconcileForkRenumber")(function* () {
   if (tables.length === 0) return;
   yield* sql`
     DELETE FROM effect_sql_migrations
-    WHERE (migration_id IN (69, 70, 73, 77, 80, 81, 93, 97, 99, 103) AND name = 'AuthDesktopPairingSessionTtl')
-      OR (migration_id IN (70, 71, 74, 78, 81, 82, 94, 98, 100, 104) AND name = 'RealtimeVoiceHistoryResume')
+    WHERE (migration_id IN (69, 70, 73, 77, 80, 81, 93, 97, 99, 103, 120) AND name = 'AuthDesktopPairingSessionTtl')
+      OR (migration_id IN (70, 71, 74, 78, 81, 82, 94, 98, 100, 104, 121) AND name = 'RealtimeVoiceHistoryResume')
   `;
 });
 

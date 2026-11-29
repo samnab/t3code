@@ -6,8 +6,8 @@ import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { migrationManifest, runMigrations } from "./Migrations.ts";
-import DesktopPairingMigration from "./Migrations/120_AuthDesktopPairingSessionTtl.ts";
-import RealtimeVoiceHistoryResumeMigration from "./Migrations/121_RealtimeVoiceHistoryResume.ts";
+import DesktopPairingMigration from "./Migrations/121_AuthDesktopPairingSessionTtl.ts";
+import RealtimeVoiceHistoryResumeMigration from "./Migrations/122_RealtimeVoiceHistoryResume.ts";
 import { reconcileForkMigrationLedger } from "./reconcileForkMigrationLedger.ts";
 
 const forkHistory = [
@@ -394,7 +394,7 @@ describe("desktop pairing backport upgrade", () => {
           "ScheduledTaskWebhooks",
         );
         assert.strictEqual(
-          history.find((row) => row.migration_id === 120)?.name,
+          history.find((row) => row.migration_id === 121)?.name,
           "AuthDesktopPairingSessionTtl",
         );
         assert.strictEqual(history.length, migrationManifest.length);
@@ -469,8 +469,9 @@ const forkRenumberTail = [
   [117, "WorkflowMailSender"],
   [118, "WorkflowPools"],
   [119, "WorkflowRunSubject"],
-  [120, "AuthDesktopPairingSessionTtl"],
-  [121, "RealtimeVoiceHistoryResume"],
+  [120, "PeerLinkReachabilityErrors"],
+  [121, "AuthDesktopPairingSessionTtl"],
+  [122, "RealtimeVoiceHistoryResume"],
 ];
 
 const readRenumberTail = Effect.map(readHistory, (history) =>
@@ -526,6 +527,7 @@ describe("fork migration renumber", () => {
     [96, 97, 98],
     [98, 99, 100],
     [102, 103, 104],
+    [119, 120, 121],
   ] as const)(
     "reruns fork migrations recorded after upstream migration %i",
     ([throughId, pairingId, voiceId]) =>
@@ -568,16 +570,16 @@ describe("fork migration renumber", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("adds only the fork migrations to an upstream database at 119", () =>
+  it.effect("adds only the fork migrations to an upstream database at 120", () =>
     Effect.gen(function* () {
-      yield* runMigrations({ toMigrationInclusive: 119 });
+      yield* runMigrations({ toMigrationInclusive: 120 });
       const before = yield* readHistory;
       const executed = yield* runMigrations();
       assert.deepStrictEqual(
         executed.map(([id, name]) => [id, name]),
         [
-          [120, "AuthDesktopPairingSessionTtl"],
-          [121, "RealtimeVoiceHistoryResume"],
+          [121, "AuthDesktopPairingSessionTtl"],
+          [122, "RealtimeVoiceHistoryResume"],
         ],
       );
       assert.deepStrictEqual((yield* readHistory).slice(0, before.length), before);
