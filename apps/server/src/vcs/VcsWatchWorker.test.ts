@@ -70,6 +70,8 @@ it.effect("VCS subscriptions release and recover across a stalled watch worker",
             headPath: (cwd) =>
               Queue.offer(headLookups, cwd).pipe(Effect.as(path.join(cwd, ".git", "HEAD"))),
             currentBranch: (cwd) => Effect.sync(() => (statusByCwd.get(cwd) ?? main).refName),
+            repositoryRoot: (cwd) =>
+              Effect.sync(() => ((statusByCwd.get(cwd) ?? main).isRepo ? cwd : null)),
             invalidateLocalStatus: () => Effect.void,
             localStatus: ({ cwd }) => Effect.sync(() => statusByCwd.get(cwd) ?? main),
           }),
@@ -117,7 +119,7 @@ it.effect("VCS subscriptions release and recover across a stalled watch worker",
 
     const target = path.join(repo, ".git");
     const stat = yield* fs.stat(target);
-    const extra = Option.getOrThrow(worker.backend.register(target, stat));
+    const extra = Option.getOrThrow(worker.backend("head").register(target, stat));
     for (let index = 0; index < 8; index += 1) {
       const transient = yield* Stream.runDrain(extra).pipe(
         Effect.forkScoped({ startImmediately: true }),
@@ -180,6 +182,37 @@ it.effect("VCS subscriptions release and recover across a stalled watch worker",
     assert.equal(rearmed._tag === "localUpdated" && rearmed.local.refName, "rearmed");
     assert.equal(yield* Queue.size(commands), 0);
 
+    const branches = yield* Stream.toPull(broadcaster.streamBranchStatus({ cwd: other }));
+    const initialBranch = yield* branches.pipe(Effect.forkScoped({ startImmediately: true }));
+    assert.equal(yield* Queue.take(headLookups), other);
+    const otherBranchId = yield* nextOpen(other);
+    third.onMessage({ type: "opened", id: otherBranchId });
+    assert.deepEqual(yield* Fiber.join(initialBranch), [
+      { refName: "missed-during-close", isRepo: true },
+    ]);
+
+    third.onExit(1);
+    statusByCwd.set(other, { ...main, refName: null, isRepo: false });
+    yield* TestClock.adjust("1 second");
+    const fourth = generations[3];
+    assert(fourth);
+    assert.equal(yield* nextOpen(repo), replacementId);
+    fourth.onMessage({ type: "opened", id: replacementId });
+    assert.equal(yield* nextOpen(other), otherBranchId);
+    const removed = yield* branches.pipe(
+      Effect.timeoutOption("1 second"),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    fourth.onMessage({
+      type: "openFailed",
+      id: otherBranchId,
+      error: { code: "ENOENT", message: "worktree removed" },
+    });
+    yield* TestClock.adjust("1 second");
+    const updated = yield* Fiber.join(removed);
+    assert(Option.isSome(updated));
+    assert.deepEqual(updated.value, [{ refName: null, isRepo: false }]);
+
     yield* Fiber.interrupt(replacement.subscription);
     assert.deepEqual(yield* Queue.take(commands), { type: "close", id: replacementId });
     holdShutdown = true;
@@ -189,6 +222,88 @@ it.effect("VCS subscriptions release and recover across a stalled watch worker",
     assert.isUndefined(shutdown.pollUnsafe());
     yield* TestClock.adjust("1 millis");
     yield* Fiber.join(shutdown);
-    third.onExit(0);
+    fourth.onExit(0);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("filters before rename stats and reconciles once after a burst of quick closes", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const gitDir = yield* fs.makeTempDirectoryScoped();
+    const head = path.join(gitDir, "HEAD");
+    yield* fs.writeFileString(head, "ref: refs/heads/main\n");
+    const gitDirInfo = yield* fs.stat(gitDir);
+    const started = yield* Deferred.make<void>();
+    const finishStat = yield* Deferred.make<void>();
+    const statPaths: string[] = [];
+    const commands = yield* Queue.unbounded<Command>();
+    const port = yield* Deferred.make<WorkerHandlers>();
+    const worker = yield* VcsWatchWorker.make((_, handlers) => {
+      Deferred.doneUnsafe(port, Effect.succeed(handlers));
+      return {
+        ref() {},
+        unref() {},
+        postMessage(command) {
+          Queue.offerUnsafe(commands, command);
+          if (command.type === "shutdown") handlers.onExit(0);
+        },
+      };
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        stat: (filename) => {
+          statPaths.push(filename);
+          const read = fs.stat(filename);
+          return filename === head
+            ? Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(finishStat)),
+                Effect.andThen(read),
+              )
+            : read;
+        },
+      }),
+    );
+    const events = yield* Queue.unbounded<FileSystem.WatchEvent>();
+    let recoveries = 0;
+    const survivor = worker.backend("head", () => {
+      recoveries += 1;
+    });
+    yield* Option.getOrThrow(survivor.register(gitDir, gitDirInfo)).pipe(
+      Stream.runForEach((event) => Queue.offer(events, event)),
+      Effect.forkScoped,
+    );
+    const handlers = yield* Deferred.await(port);
+    const open = yield* Queue.take(commands);
+    assert(open.type === "open");
+    handlers.onMessage({ type: "opened", id: open.id });
+    handlers.onMessage({ type: "event", id: open.id, event: "rename", filename: "unrelated" });
+    handlers.onMessage({ type: "event", id: open.id, event: "rename", filename: "HEAD" });
+    handlers.onMessage({ type: "event", id: open.id, event: "change", filename: "index" });
+    yield* Deferred.await(started);
+    assert.deepEqual(statPaths, [head]);
+    assert.equal(yield* Queue.size(events), 0);
+    yield* Deferred.succeed(finishStat, undefined);
+    assert.deepEqual(yield* Queue.take(events), { _tag: "Create", path: "HEAD" });
+    assert.deepEqual(yield* Queue.take(events), { _tag: "Update", path: "index" });
+
+    const transientWatch = Option.getOrThrow(worker.backend("head").register(gitDir, gitDirInfo));
+    const opened = Effect.gen(function* () {
+      const fiber = yield* Stream.runDrain(transientWatch).pipe(Effect.forkScoped);
+      const command = yield* Queue.take(commands);
+      assert(command.type === "open");
+      handlers.onMessage({ type: "opened", id: command.id });
+      return { fiber, id: command.id };
+    });
+    const first = yield* opened;
+    const second = yield* opened;
+    yield* Fiber.interrupt(first.fiber);
+    yield* Fiber.interrupt(second.fiber);
+    assert.deepEqual(yield* Queue.take(commands), { type: "close", id: first.id });
+    handlers.onMessage({ type: "closed", id: first.id });
+    assert.equal(recoveries, 0);
+    assert.deepEqual(yield* Queue.take(commands), { type: "close", id: second.id });
+    handlers.onMessage({ type: "closed", id: second.id });
+    assert.equal(recoveries, 1);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

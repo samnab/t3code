@@ -13,7 +13,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
-import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 export const WATCH_READY_TIMEOUT = Duration.seconds(2);
@@ -39,7 +38,6 @@ type Message =
   | WatchEvent
   | { readonly type: "opened"; readonly id: number }
   | { readonly type: "closed"; readonly id: number }
-  | { readonly type: "ended"; readonly id: number }
   | { readonly type: "openFailed" | "failed"; readonly id: number; readonly error: WatchFailure };
 
 // Built-ins only so the same worker starts from the Node, Electron and SEA bundles.
@@ -71,9 +69,6 @@ parentPort.on("message", (message) => {
       }
       watches.set(id, watcher);
       watcher.on("error", (error) => send({ type: "failed", id, error: describe(error) }));
-      watcher.on("close", () => {
-        if (watches.delete(id)) send({ type: "ended", id });
-      });
       // FSEvents registers asynchronously after the callbacks are installed.
       send({ type: "opened", id });
       return;
@@ -119,16 +114,20 @@ interface WorkerGeneration {
 interface Registration {
   readonly request: Open;
   readonly events: Queue.Queue<WatchEvent, PlatformError.PlatformError | Cause.Done>;
+  readonly accepts: (message: WatchEvent) => boolean;
   readonly onReady: (() => void) | undefined;
+  readonly onRecovery: (() => void) | undefined;
   opened: boolean;
 }
 
 export class VcsWatchWorker extends Context.Service<
   VcsWatchWorker,
   {
-    readonly backend: FileSystem.WatchBackend["Service"];
+    readonly backend: (
+      kind: "head" | "reftable",
+      onRecovery?: () => void,
+    ) => FileSystem.WatchBackend["Service"];
     readonly watchEpoch: () => number | undefined;
-    readonly onRecovery: (reconcile: () => void) => Effect.Effect<void, never, Scope.Scope>;
   }
 >()("t3/vcs/VcsWatchWorker") {}
 
@@ -141,7 +140,6 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
   const registrations = new Map<number, Registration>();
   const pendingOpens = new Set<number>();
   const pendingCloses = new Set<number>();
-  const recoveryListeners = new Set<() => void>();
   let worker: WorkerGeneration | undefined;
   let active: Operation | undefined;
   let watchdog: Fiber.Fiber<void> | undefined;
@@ -239,7 +237,9 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
       retryMs = 1_000;
       if (!healthy) {
         healthy = true;
-        for (const reconcile of recoveryListeners) reconcile();
+        for (const registration of registrations.values()) {
+          if (registration.opened) registration.onRecovery?.();
+        }
       }
       return;
     }
@@ -278,7 +278,9 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
     const registration = registrations.get(id);
     switch (message.type) {
       case "event":
-        if (registration?.opened) Queue.offerUnsafe(registration.events, message);
+        if (registration?.opened && registration.accepts(message)) {
+          Queue.offerUnsafe(registration.events, message);
+        }
         return;
       case "opened":
       case "openFailed":
@@ -298,14 +300,9 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
       case "closed":
         if (active?.type !== "close" || active.id !== id) return;
         clearOperation();
+        // FSEvents can drop events during each rebuild. Reconcile once the queued closes drain.
+        invalidateWatches();
         dispatch();
-        return;
-      case "ended":
-        if (registration) {
-          registration.opened = false;
-          Queue.endUnsafe(registration.events);
-          release(id);
-        }
         return;
       case "failed":
         break;
@@ -338,12 +335,12 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
       registrations.clear();
       pendingOpens.clear();
       pendingCloses.clear();
-      recoveryListeners.clear();
       const current = worker;
       worker = undefined;
       if (!current) return Effect.void;
       current.port.unref();
       current.port.postMessage({ type: "shutdown" }, []);
+      // This bounds the finalizer wait. Node can still join a stuck worker during process exit.
       return Deferred.await(current.exited).pipe(
         Effect.timeoutOption(Duration.seconds(1)),
         Effect.asVoid,
@@ -352,9 +349,20 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
   );
 
   return VcsWatchWorker.of({
-    backend: {
+    backend: (kind, onRecovery) => ({
       register: (target, stat, options) => {
         const directory = stat.type === "Directory" ? target : path.dirname(target);
+        const directoryName = path.basename(target);
+        const isWatchedDirectory = (filename: string) =>
+          stat.type === "Directory" &&
+          (filename === directoryName || filename === target || filename === ".");
+        const accepts = ({ event, filename }: WatchEvent) => {
+          if (event === "rename" && isWatchedDirectory(filename)) return true;
+          const name = path.basename(filename);
+          return kind === "reftable"
+            ? name === "tables.list"
+            : name === "HEAD" || name === "index" || (name === "HEAD.lock" && event === "rename");
+        };
         return Option.some(
           Stream.callback<WatchEvent, PlatformError.PlatformError>((events) =>
             Effect.acquireRelease(
@@ -372,7 +380,9 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
                     recursive: options?.recursive ?? false,
                   },
                   events,
+                  accepts,
                   onReady: options?.onReady,
+                  onRecovery,
                   opened: false,
                 });
                 pendingOpens.add(id);
@@ -395,14 +405,8 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
           ),
         );
       },
-    },
+    }),
     watchEpoch: () => (healthy && !stopping ? epoch : undefined),
-    onRecovery: Effect.fn("VcsWatchWorker.onRecovery")((reconcile: () => void) =>
-      Effect.acquireRelease(
-        Effect.sync(() => recoveryListeners.add(reconcile)),
-        () => Effect.sync(() => recoveryListeners.delete(reconcile)),
-      ).pipe(Effect.asVoid),
-    ),
   });
 });
 

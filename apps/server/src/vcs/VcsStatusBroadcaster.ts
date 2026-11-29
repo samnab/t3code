@@ -1203,15 +1203,16 @@ export const make = Effect.gen(function* () {
       if (common && common !== headReftable && (yield* isDir(common))) reftableDirs.push(common);
     }
     const { ready, gaps } = readiness;
-    if (watchWorker && gaps) {
-      yield* watchWorker.onRecovery(() => {
-        if (Deferred.isDoneUnsafe(ready)) Queue.offerUnsafe(gaps, undefined);
-      });
-    }
-    const withWatchBackend = (events: ReturnType<typeof fs.watch>) =>
-      watchWorker
-        ? Stream.provideService(events, FileSystem.WatchBackend, watchWorker.backend)
-        : events;
+    const withWatchBackend =
+      (backend: FileSystem.WatchBackend["Service"] | undefined) =>
+      (events: ReturnType<typeof fs.watch>) =>
+        backend ? Stream.provideService(events, FileSystem.WatchBackend, backend) : events;
+    const withHeadBackend = withWatchBackend(
+      watchWorker?.backend("head", () => {
+        if (gaps && Deferred.isDoneUnsafe(ready)) Queue.offerUnsafe(gaps, undefined);
+      }),
+    );
+    const withReftableBackend = withWatchBackend(watchWorker?.backend("reftable"));
     const readyDirs = new Set<string>();
     const markReady = (dir: string) => {
       readyDirs.add(dir);
@@ -1226,7 +1227,7 @@ export const make = Effect.gen(function* () {
     };
     const watchReftable = (dir: string) =>
       fs.watch(dir, { onReady: () => markReady(dir) }).pipe(
-        withWatchBackend,
+        withReftableBackend,
         Stream.takeUntilEffect((e) =>
           e._tag === "Remove"
             ? fs.exists(dir).pipe(Effect.map((ok) => !ok))
@@ -1263,13 +1264,19 @@ export const make = Effect.gen(function* () {
             }),
           )
         : undefined;
+    const invalidateHeadConfirmation = Effect.sync(() => {
+      branchConfirmedUnder.delete(cwd);
+      headGenerations.set(cwd, (headGenerations.get(cwd) ?? 0) + 1);
+    });
+    const publish = retryCheckedOutRef(cwd, publishCheckedOutRef(cwd));
+    const reconcile = retryCheckedOutRef(cwd, reconcileCheckedOutRef(cwd));
     // Git replaces HEAD by renaming HEAD.lock, which a watch on the file itself would lose.
     yield* fs
       .watch(headDirectory, {
         onReady: () => markReady(headDirectory),
       })
       .pipe(
-        withWatchBackend,
+        withHeadBackend,
         // On Windows a watch outlives its deleted directory and reports it ~150k times a second.
         Stream.takeUntilEffect((event) =>
           event._tag === "Remove"
@@ -1293,20 +1300,21 @@ export const make = Effect.gen(function* () {
         (events) =>
           recoveries ? Stream.merge(events, recoveries, { haltStrategy: "left" }) : events,
         // On arrival: the cache keeps the old branch until reads below land, and they can retry.
-        Stream.tap(() =>
-          Effect.sync(() => {
-            branchConfirmedUnder.delete(cwd);
-            headGenerations.set(cwd, (headGenerations.get(cwd) ?? 0) + 1);
-          }),
-        ),
+        Stream.tap(() => invalidateHeadConfirmation),
         // A rebase moves HEAD many times; refresh once for whatever arrived during a refresh.
         Stream.buffer({ capacity: 1, strategy: "sliding" }),
-        Stream.mapEffect(() => retryCheckedOutRef(cwd, publishCheckedOutRef(cwd))),
+        Stream.mapEffect(() => publish),
         // Detailed status waits behind its own reads; the branch keeps up on the stage above.
         Stream.buffer({ capacity: 1, strategy: "sliding" }),
-        Stream.runForEach(() => retryCheckedOutRef(cwd, reconcileCheckedOutRef(cwd))),
+        Stream.runForEach(() => reconcile),
+        // A failed reopen ends the watch before the recovery signal for surviving watches.
+        Effect.tapError(() =>
+          watchWorker && (readyDirs.has(headDirectory) || readiness.timedOut)
+            ? invalidateHeadConfirmation.pipe(Effect.andThen(publish), Effect.andThen(reconcile))
+            : Effect.void,
+        ),
       );
-  }, Effect.scoped);
+  });
 
   const retainHeadWatcher = Effect.fn("VcsStatusBroadcaster.retainHeadWatcher")(function* (
     cwd: string,
