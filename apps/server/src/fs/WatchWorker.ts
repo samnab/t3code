@@ -15,6 +15,7 @@ import * as Stream from "effect/Stream";
 
 export const WATCH_READY_TIMEOUT = Duration.seconds(2);
 const WATCH_EVENT_CAPACITY = 16;
+const nativeBackend: FileSystem.WatchBackend["Service"] = { register: () => Option.none() };
 type WatchKind = "head" | "reftable";
 type WatchFilter =
   | { readonly kind: WatchKind; readonly directoryName: string | undefined }
@@ -137,12 +138,10 @@ interface WorkerGeneration {
 
 interface Registration {
   readonly request: Open;
-  readonly events: Queue.Queue<WatchEvent | "overflow">;
   readonly finished: Deferred.Deferred<void, PlatformError.PlatformError>;
-  readonly accepts: (message: WatchEvent) => boolean;
+  readonly onEvent: (message: WatchEvent) => void;
   readonly onReady: (() => void) | undefined;
   readonly onRecovery: (() => void) | undefined;
-  discard: Deferred.Deferred<void>;
   opened: boolean;
 }
 
@@ -157,6 +156,7 @@ export class WatchWorker extends Context.Service<
       directory: string,
       name: string,
       onReady: () => void,
+      fallback: () => Stream.Stream<void, PlatformError.PlatformError>,
     ) => Stream.Stream<void, PlatformError.PlatformError>;
     readonly watchEpoch: () => number | undefined;
   }
@@ -176,6 +176,7 @@ export const make = Effect.fn("WatchWorker.make")(function* (
   let watchdog: Fiber.Fiber<void> | undefined;
   let retry: Fiber.Fiber<void> | undefined;
   let stopping = false;
+  let useNative = false;
   let healthy = true;
   let recoverAfterOpens = false;
   let epoch = 0;
@@ -248,14 +249,24 @@ export const make = Effect.fn("WatchWorker.make")(function* (
       });
       worker = { id, port, exited };
     } catch {
-      invalidateWatches(true);
-      runFork(Effect.logWarning("File watch worker could not start", { workerGeneration: id }));
-      scheduleRetry();
+      useNative = true;
+      invalidateWatches();
+      runFork(
+        Effect.logWarning("File watch worker could not start. Using native watches", {
+          workerGeneration: id,
+        }),
+      );
+      for (const registration of registrations.values()) {
+        Deferred.doneUnsafe(registration.finished, Effect.void);
+      }
+      registrations.clear();
+      pendingOpens.clear();
+      pendingCloses.clear();
     }
   }
 
   function dispatch() {
-    if (stopping || retry) return;
+    if (stopping || useNative || retry) return;
     if (!worker && registrations.size > 0) start();
     if (!worker) return;
     if (registrations.size > 0) worker.port.ref();
@@ -316,16 +327,7 @@ export const make = Effect.fn("WatchWorker.make")(function* (
     const registration = registrations.get(id);
     switch (message.type) {
       case "event":
-        if (
-          registration?.opened &&
-          !Deferred.isDoneUnsafe(registration.discard) &&
-          registration.accepts(message) &&
-          !Queue.offerUnsafe(registration.events, message)
-        ) {
-          while (Queue.sizeUnsafe(registration.events) > 0) Queue.takeUnsafe(registration.events);
-          Deferred.doneUnsafe(registration.discard, Effect.void);
-          Queue.offerUnsafe(registration.events, "overflow");
-        }
+        if (registration?.opened) registration.onEvent(message);
         return;
       case "opened":
       case "openFailed":
@@ -402,29 +404,22 @@ export const make = Effect.fn("WatchWorker.make")(function* (
   const openWatch = Effect.fnUntraced(function* (
     request: Omit<Open, "type" | "id">,
     onReady: Registration["onReady"],
-    accepts: Registration["accepts"],
+    onEvent: Registration["onEvent"],
     onRecovery?: Registration["onRecovery"],
   ) {
-    const events = yield* request.filter?.kind === "entry"
-      ? Queue.sliding<WatchEvent | "overflow">(1)
-      : request.filter
-        ? Queue.dropping<WatchEvent | "overflow">(WATCH_EVENT_CAPACITY)
-        : Queue.unbounded<WatchEvent | "overflow">();
     const finished = yield* Deferred.make<void, PlatformError.PlatformError>();
     const id = ++nextRegistrationId;
     const registration: Registration = {
       request: { ...request, type: "open", id },
-      events,
       finished,
-      accepts,
+      onEvent,
       onReady,
       onRecovery,
-      discard: Deferred.makeUnsafe(),
       opened: false,
     };
     yield* Effect.acquireRelease(
       Effect.sync(() => {
-        if (stopping) {
+        if (stopping || useNative) {
           Deferred.doneUnsafe(finished, Effect.void);
           return;
         }
@@ -434,34 +429,89 @@ export const make = Effect.fn("WatchWorker.make")(function* (
       }),
       () => Effect.sync(() => release(id)),
     );
-    return registration;
+    return finished;
   });
 
-  const readEvents = (registration: Registration) =>
-    Stream.fromEffectRepeat(Queue.take(registration.events));
+  const withNativeFallback =
+    <A>(fallback: (recover: boolean) => Stream.Stream<A, PlatformError.PlatformError>) =>
+    (events: Stream.Stream<A, PlatformError.PlatformError>) =>
+      Stream.suspend(() =>
+        useNative && !stopping
+          ? fallback(false)
+          : Stream.concat(
+              events,
+              Stream.suspend(() =>
+                useNative && !stopping ? fallback(recoverAfterOpens) : Stream.empty,
+              ),
+            ),
+      );
+
+  const classifyRename = (directory: string, filename: string) =>
+    fs.stat(path.resolve(directory, filename)).pipe(
+      Effect.match({
+        onSuccess: (): FileSystem.WatchEvent => ({ _tag: "Create", path: filename }),
+        onFailure: (): FileSystem.WatchEvent => ({ _tag: "Remove", path: filename }),
+      }),
+    );
+
+  const watchCallbacks = <A>(
+    request: Omit<Open, "type" | "id">,
+    onReady: Registration["onReady"],
+    handle: (offer: (event: A) => void, message: WatchEvent) => void,
+    buffer?: { readonly bufferSize: number; readonly strategy: "sliding" },
+  ) =>
+    Stream.callback<A, PlatformError.PlatformError>((queue) => {
+      const offer = (event: A) => {
+        Queue.offerUnsafe(queue, event);
+      };
+      return openWatch(request, onReady, (message) => handle(offer, message)).pipe(
+        Effect.flatMap(Deferred.await),
+        Effect.andThen(Queue.end(queue)),
+      );
+    }, buffer);
 
   return WatchWorker.of({
-    watchEntry: (directory, name, onReady) =>
-      openWatch(
+    watchEntry: (directory, name, onReady, fallback) =>
+      watchCallbacks<void>(
         { path: directory, recursive: false, filter: { kind: "entry", name } },
         onReady,
-        () => true,
-      ).pipe(
-        Effect.map((registration) =>
-          readEvents(registration).pipe(
-            Stream.as(undefined),
-            Stream.interruptWhen(Deferred.await(registration.finished)),
-          ),
-        ),
-        Stream.unwrap,
-      ),
+        (offer) => offer(undefined),
+        { bufferSize: 1, strategy: "sliding" },
+      ).pipe(withNativeFallback(fallback)),
     backend: (kind, callbacks = {}) => ({
       register: (target, stat, options) => {
         // The server's default backend covers directory watches. File watches such as Git trace
         // streams still use the Node backend.
         if (!kind && stat.type !== "Directory") return Option.none();
         const directory = stat.type === "Directory" ? target : path.dirname(target);
-        const directoryName = kind && stat.type === "Directory" ? path.basename(target) : undefined;
+        const recursive = options?.recursive ?? false;
+        const fallback = (recover: boolean) =>
+          fs
+            .watch(target, {
+              ...options,
+              onReady: () => {
+                options?.onReady?.();
+                if (recover) callbacks.onRecovery?.();
+              },
+            })
+            .pipe(Stream.provideService(FileSystem.WatchBackend, nativeBackend));
+        if (!kind) {
+          return Option.some(
+            watchCallbacks<FileSystem.WatchEvent>(
+              { path: target, recursive, filter: undefined },
+              options?.onReady,
+              (offer, { event, filename }) => {
+                if (event === "change") {
+                  offer({ _tag: "Update", path: filename });
+                } else {
+                  // Match NodeFileSystem: each rename stat runs independently of event delivery.
+                  runFork(classifyRename(directory, filename).pipe(Effect.map(offer)));
+                }
+              },
+            ).pipe(withNativeFallback(fallback)),
+          );
+        }
+        const directoryName = stat.type === "Directory" ? path.basename(target) : undefined;
         const isWatchedDirectory = (filename: string) =>
           directoryName !== undefined &&
           (filename === directoryName || filename === target || filename === ".");
@@ -474,20 +524,30 @@ export const make = Effect.fn("WatchWorker.make")(function* (
         return Option.some(
           Stream.unwrap(
             Effect.gen(function* () {
-              const registration = yield* openWatch(
+              const events = yield* Queue.dropping<WatchEvent | "overflow">(WATCH_EVENT_CAPACITY);
+              let discard = Deferred.makeUnsafe<void>();
+              const finished = yield* openWatch(
                 {
                   path: target,
-                  recursive: options?.recursive ?? false,
-                  filter: kind ? { kind, directoryName } : undefined,
+                  recursive,
+                  filter: { kind, directoryName },
                 },
                 options?.onReady,
-                (message) =>
-                  !kind ||
-                  isRelevant(message) ||
-                  (message.event === "rename" && isWatchedDirectory(message.filename)),
+                (message) => {
+                  if (Deferred.isDoneUnsafe(discard)) return;
+                  if (
+                    !isRelevant(message) &&
+                    !(message.event === "rename" && isWatchedDirectory(message.filename))
+                  )
+                    return;
+                  if (Queue.offerUnsafe(events, message)) return;
+                  while (Queue.sizeUnsafe(events) > 0) Queue.takeUnsafe(events);
+                  Deferred.doneUnsafe(discard, Effect.void);
+                  Queue.offerUnsafe(events, "overflow");
+                },
                 callbacks.onRecovery,
               );
-              return readEvents(registration).pipe(
+              return Stream.fromEffectRepeat(Queue.take(events)).pipe(
                 Stream.mapEffect(
                   (
                     message,
@@ -496,7 +556,7 @@ export const make = Effect.fn("WatchWorker.make")(function* (
                     PlatformError.PlatformError
                   > => {
                     if (message === "overflow") {
-                      registration.discard = Deferred.makeUnsafe();
+                      discard = Deferred.makeUnsafe();
                       return fs.exists(target).pipe(
                         Effect.flatMap((exists) => {
                           if (exists || kind === "reftable") callbacks.onOverflow?.();
@@ -515,19 +575,7 @@ export const make = Effect.fn("WatchWorker.make")(function* (
                     const { event, filename } = message;
                     if (event === "change")
                       return Effect.succeed({ _tag: "Update", path: filename });
-                    const classify = () =>
-                      fs.stat(path.resolve(directory, filename)).pipe(
-                        Effect.match({
-                          onSuccess: (): FileSystem.WatchEvent => ({
-                            _tag: "Create",
-                            path: filename,
-                          }),
-                          onFailure: (): FileSystem.WatchEvent => ({
-                            _tag: "Remove",
-                            path: filename,
-                          }),
-                        }),
-                      );
+                    const classify = () => classifyRename(directory, filename);
                     const rename = isWatchedDirectory(filename)
                       ? fs.stat(target).pipe(
                           Effect.matchEffect({
@@ -540,23 +588,21 @@ export const make = Effect.fn("WatchWorker.make")(function* (
                           }),
                         )
                       : classify();
-                    return kind
-                      ? Effect.raceFirst(
-                          rename,
-                          Deferred.await(registration.discard).pipe(Effect.as(undefined)),
-                        )
-                      : rename;
+                    return Effect.raceFirst(
+                      rename,
+                      Deferred.await(discard).pipe(Effect.as(undefined)),
+                    );
                   },
                 ),
                 Stream.filter((event) => event !== undefined),
-                Stream.interruptWhen(Deferred.await(registration.finished)),
+                Stream.interruptWhen(Deferred.await(finished)),
               );
             }),
-          ),
+          ).pipe(withNativeFallback(fallback)),
         );
       },
     }),
-    watchEpoch: () => (healthy && !stopping ? epoch : undefined),
+    watchEpoch: () => ((healthy || useNative) && !stopping ? epoch : undefined),
   });
 });
 

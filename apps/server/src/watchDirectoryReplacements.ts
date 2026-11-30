@@ -45,7 +45,12 @@ const watchDirectoryEntry = (path: string, ready: Deferred.Deferred<void>) => {
       Option.match({
         onNone: () => watchDirectoryEntryNative(directory, name, ready),
         onSome: (worker) =>
-          worker.watchEntry(directory, name, () => Deferred.doneUnsafe(ready, Effect.void)),
+          worker.watchEntry(
+            directory,
+            name,
+            () => Deferred.doneUnsafe(ready, Effect.void),
+            () => watchDirectoryEntryNative(directory, name, ready),
+          ),
       }),
     ),
     Stream.unwrap,

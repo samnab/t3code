@@ -24,6 +24,45 @@ type StartWorker = NonNullable<Parameters<typeof WatchWorker.make>[0]>;
 type WorkerHandlers = Parameters<StartWorker>[1];
 type Command = Parameters<ReturnType<StartWorker>["postMessage"]>[0];
 
+it.effect("a worker startup failure switches directory watches to the native backend", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped();
+    const stat = yield* fs.stat(directory);
+    const event: FileSystem.WatchEvent = { _tag: "Update", path: "settings.json" };
+    let attempts = 0;
+    const worker = yield* WatchWorker.make(() => {
+      attempts += 1;
+      throw Object.assign(new Error("Failed to start watch worker"), {
+        code: "ERR_WORKER_INIT_FAILED",
+      });
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        watch: (path, options) =>
+          Stream.sync(() => {
+            assert.equal(path, directory);
+            options?.onReady?.();
+            return event;
+          }),
+      }),
+    );
+    let ready = 0;
+    const watch = Option.getOrThrow(
+      worker.backend().register(directory, stat, { onReady: () => (ready += 1) }),
+    );
+    const first = yield* Stream.runHead(watch).pipe(
+      Effect.timeoutOption("1 millis"),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* TestClock.adjust("1 millis");
+    assert.deepEqual(yield* Fiber.join(first), Option.some(Option.some(event)));
+    assert.deepEqual(yield* Stream.runHead(watch), Option.some(event));
+    assert.equal(ready, 2);
+    assert.equal(attempts, 1);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("the directory backend reports non-Git file replacements", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -33,6 +72,8 @@ it.effect("the directory backend reports non-Git file replacements", () =>
     const target = path.join(directory, filename);
     const commands = yield* Queue.unbounded<Command>();
     const port = yield* Deferred.make<WorkerHandlers>();
+    const statStarted = yield* Deferred.make<void>();
+    const finishStat = yield* Deferred.make<void>();
     const worker = yield* WatchWorker.make((_, handlers) => {
       Deferred.doneUnsafe(port, Effect.succeed(handlers));
       return {
@@ -43,7 +84,18 @@ it.effect("the directory backend reports non-Git file replacements", () =>
           if (command.type === "shutdown") handlers.onExit(0);
         },
       };
-    });
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        stat: (file) =>
+          file === target
+            ? Deferred.succeed(statStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(finishStat)),
+                Effect.andThen(fs.stat(file)),
+              )
+            : fs.stat(file),
+      }),
+    );
     const ready = yield* Deferred.make<void>();
     const events = yield* Queue.unbounded<FileSystem.WatchEvent>();
     yield* fs.watch(directory, { onReady: () => Deferred.doneUnsafe(ready, Effect.void) }).pipe(
@@ -61,6 +113,10 @@ it.effect("the directory backend reports non-Git file replacements", () =>
 
     yield* fs.writeFileString(target, "{}");
     handlers.onMessage({ type: "event", id: open.id, event: "rename", filename });
+    yield* Deferred.await(statStarted);
+    handlers.onMessage({ type: "event", id: open.id, event: "change", filename });
+    assert.deepEqual(yield* Queue.take(events), { _tag: "Update", path: filename });
+    yield* Deferred.succeed(finishStat, undefined);
     assert.deepEqual(yield* Queue.take(events), { _tag: "Create", path: filename });
 
     yield* fs.remove(target);

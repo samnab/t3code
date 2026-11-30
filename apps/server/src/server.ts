@@ -478,6 +478,13 @@ const layerFileWatching = Layer.unwrap(
   ),
 );
 
+// Git closes rebuild their own FSEvents stream, independent of the server's directory watches.
+const layerGitWatchWorker = Layer.unwrap(
+  Effect.map(HostProcess.Platform, (platform) =>
+    platform === "darwin" ? Layer.fresh(WatchWorker.layer) : Layer.empty,
+  ),
+);
+
 const layerPersistence = Layer.empty.pipe(Layer.provideMerge(SqlitePersistence.layerConfig));
 
 const layerVcsDriverRegistry = VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer));
@@ -581,6 +588,7 @@ const layerVcs = Layer.empty.pipe(
   Layer.provideMerge(
     VcsStatusBroadcaster.layer.pipe(
       Layer.provide(layerGitWorkflow),
+      Layer.provide(layerGitWatchWorker),
       // The orchestration runtime also consumes the broadcaster (run
       // finalization), so the policy cannot read the store from the runtime's
       // output.
