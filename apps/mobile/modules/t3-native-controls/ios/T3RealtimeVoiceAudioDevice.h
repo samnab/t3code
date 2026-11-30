@@ -62,13 +62,18 @@ class SendGate {
 
   /// Read by the control-side fault watch; never written outside `fault`.
   uint64_t faults() const { return faults_.load(); }
+  uint64_t leaseExpirations() const { return leaseExpirations_.load(); }
 
   /// Starts a fresh epoch. Blocks captured before `cutoffTicks` are never admitted.
   /// Returns kClosed when disarmed or the lease is empty.
   uint64_t open(uint64_t cutoffTicks, uint64_t nowLeaseNanos, uint64_t leaseNanos) {
     std::lock_guard<std::mutex> lock(control_);
-    epoch_.store(kClosed);
-    if (!armed_.load() || leaseNanos == 0) return kClosed;
+    auto previous = epoch_.load();
+    if (previous == kExpired || expireIfDue(previous, nowLeaseNanos) ||
+        !armed_.load() || !epoch_.compare_exchange_strong(previous, kClosed) ||
+        leaseNanos == 0) {
+      return kClosed;
+    }
     uint64_t epoch = nextEpoch_++;
     cutoffTicks_.store(cutoffTicks);
     leaseDeadline_.store(nowLeaseNanos + clamp(leaseNanos));
@@ -82,9 +87,12 @@ class SendGate {
   /// Extends a still-open, unexpired epoch. Never reopens a closed or expired one.
   bool renew(uint64_t epoch, uint64_t nowLeaseNanos, uint64_t leaseNanos) {
     std::lock_guard<std::mutex> lock(control_);
-    if (epoch == kClosed || epoch_.load() != epoch || !armed_.load()) return false;
-    if (leaseNanos == 0 || nowLeaseNanos >= leaseDeadline_.load()) {
-      epoch_.store(kClosed);
+    if (!isOpen(epoch) || epoch_.load() != epoch || !armed_.load())
+      return false;
+    if (expireIfDue(epoch, nowLeaseNanos))
+      return false;
+    if (leaseNanos == 0) {
+      expireLease(epoch);
       return false;
     }
     leaseDeadline_.store(nowLeaseNanos + clamp(leaseNanos));
@@ -93,23 +101,30 @@ class SendGate {
   }
 
   /// Closes only the named epoch, so stale cleanup cannot close a newer one.
-  bool close(uint64_t epoch) {
+  bool close(uint64_t epoch, uint64_t nowLeaseNanos) {
     std::lock_guard<std::mutex> lock(control_);
-    if (epoch == kClosed || epoch_.load() != epoch) return false;
-    epoch_.store(kClosed);
-    return true;
+    if (!isOpen(epoch) || epoch_.load() != epoch ||
+        expireIfDue(epoch, nowLeaseNanos))
+      return false;
+    return epoch_.compare_exchange_strong(epoch, kClosed);
+  }
+
+  void checkLease(uint64_t nowLeaseNanos) {
+    std::lock_guard<std::mutex> lock(control_);
+    expireIfDue(epoch_.load(), nowLeaseNanos);
   }
 
   /// IO thread. True when a block whose first sample was captured at `blockTicks`
   /// may carry real samples. Expired leases close the gate here without JS.
   bool admit(uint64_t blockTicks, uint64_t nowLeaseNanos) {
     uint64_t epoch = epoch_.load();
-    if (epoch == kClosed || !armed_.load()) return false;
+    if (!isOpen(epoch) || !armed_.load())
+      return false;
     uint64_t deadline = leaseDeadline_.load();
     uint64_t cutoff = cutoffTicks_.load();
     if (epoch_.load() != epoch) return false;
     if (nowLeaseNanos >= deadline) {
-      epoch_.compare_exchange_strong(epoch, kClosed);
+      expireLease(epoch);
       return false;
     }
     return blockTicks >= cutoff;
@@ -123,10 +138,32 @@ class SendGate {
     return admitted;
   }
 
-  uint64_t epoch() const { return epoch_.load(); }
+  uint64_t epoch() const {
+    auto epoch = epoch_.load();
+    return isOpen(epoch) ? epoch : kClosed;
+  }
   bool armed() const { return armed_.load(); }
 
  private:
+  static constexpr uint64_t kExpired = UINT64_MAX;
+  static bool isOpen(uint64_t epoch) {
+    return epoch != kClosed && epoch != kExpired;
+  }
+
+  bool expireIfDue(uint64_t epoch, uint64_t nowLeaseNanos) {
+    if (!isOpen(epoch) || nowLeaseNanos < leaseDeadline_.load())
+      return false;
+    expireLease(epoch);
+    return true;
+  }
+
+  // Latch expiry before disarming so control calls cannot replace the epoch.
+  void expireLease(uint64_t epoch) {
+    if (!epoch_.compare_exchange_strong(epoch, kExpired))
+      return;
+    leaseExpirations_.fetch_add(1);
+    fault();
+  }
   static uint64_t clamp(uint64_t leaseNanos) {
     return leaseNanos < kMaxLeaseNanos ? leaseNanos : kMaxLeaseNanos;
   }
@@ -134,6 +171,7 @@ class SendGate {
   std::mutex control_;
   std::atomic<uint64_t> revocations_{0};
   std::atomic<uint64_t> faults_{0};
+  std::atomic<uint64_t> leaseExpirations_{0};
   std::atomic<bool> armed_{false};
   std::atomic<uint64_t> epoch_{kClosed};
   std::atomic<uint64_t> cutoffTicks_{UINT64_MAX};
@@ -184,6 +222,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) uint64_t revocationCount;
 /// Genuine faults latched since launch. A change means the gate was already closed by it.
 @property(nonatomic, readonly) uint64_t faultCount;
+@property(nonatomic, readonly) uint64_t leaseExpiryCount;
 
 /// Called by the voice session after it activated its own AVAudioSession. Returns NO,
 /// leaving capture disarmed, if anything revoked since `revocationCount` was read.
@@ -206,6 +245,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (uint64_t)openGateWithLeaseSeconds:(double)leaseSeconds;
 - (BOOL)renewLeaseForEpoch:(uint64_t)epoch leaseSeconds:(double)leaseSeconds;
 - (BOOL)closeGateForEpoch:(uint64_t)epoch;
+- (void)checkSendLease;
 
 @end
 

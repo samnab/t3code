@@ -48,9 +48,27 @@ int main() {
   {
     SendGate gate;
     gate.arm(gate.revocations());
+    gate.open(0, 0, 10 * kSecond);
+    check(gate.open(0, 10 * kSecond, 10 * kSecond) == SendGate::kClosed,
+          "opening cannot replace an elapsed lease");
+    check(!gate.armed() && gate.faults() == 1,
+          "opening after expiry faults the capture lifetime");
+    check(gate.arm(gate.revocations()), "fresh lifetime can arm after expiry");
+    const auto epoch = gate.open(0, 10 * kSecond, 10 * kSecond);
+    check(!gate.close(epoch, 20 * kSecond),
+          "mute cannot hide an elapsed lease");
+    check(gate.open(0, 20 * kSecond, 10 * kSecond) == SendGate::kClosed,
+          "unmute cannot reopen an elapsed lease");
+  }
+
+  {
+    SendGate gate;
+    gate.arm(gate.revocations());
     uint64_t epoch = gate.open(0, 0, 10 * kSecond);
     check(sent(gate, 5, 10 * kSecond) == 0, "nothing sent at lease deadline");
     check(gate.epoch() == SendGate::kClosed, "expiry closes the gate on the IO path");
+    check(!gate.armed() && gate.faults() == 1,
+          "lease expiry ends the capture lifetime and signals native cleanup");
     check(!gate.renew(epoch, 10 * kSecond, 10 * kSecond), "renew after expiry fails");
     check(sent(gate, 5, 10 * kSecond + 1) == 0, "renew after expiry does not reopen");
   }
@@ -60,6 +78,8 @@ int main() {
     uint64_t epoch = gate.open(0, 0, 10 * kSecond);
     check(!gate.renew(epoch, 10 * kSecond, 10 * kSecond), "renew at deadline fails without IO");
     check(gate.epoch() == SendGate::kClosed, "late renew closes instead of extending");
+    check(!gate.armed() && gate.faults() == 1,
+          "late renewal faults even without IO");
   }
   {
     SendGate gate;
@@ -67,7 +87,7 @@ int main() {
     uint64_t epoch = gate.open(0, 0, 10 * kSecond);
     check(gate.renew(epoch, 9 * kSecond, 10 * kSecond), "renew before deadline extends");
     check(sent(gate, 5, 18 * kSecond) == 480, "renewed lease still sends");
-    check(gate.close(epoch), "matching close");
+    check(gate.close(epoch, 18 * kSecond), "matching close");
     check(!gate.renew(epoch, 18 * kSecond, 10 * kSecond), "renew after close fails");
     check(sent(gate, 5, 18 * kSecond) == 0, "renew after close does not reopen");
   }
@@ -84,7 +104,7 @@ int main() {
     uint64_t stale = gate.open(100, 0, 10 * kSecond);
     uint64_t current = gate.open(500, 0, 10 * kSecond);
     check(current != stale, "fresh epoch differs");
-    check(!gate.close(stale), "stale close is a no-op");
+    check(!gate.close(stale, 0), "stale close is a no-op");
     check(!gate.renew(stale, 1, 10 * kSecond), "stale renew is a no-op");
     check(gate.epoch() == current, "current epoch survives stale cleanup");
     check(sent(gate, 300, 1) == 0, "frames queued between the two cutoffs are zeroed");

@@ -6,6 +6,8 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
+import { msg } from "gt-react-native";
+import { m, type MessageResolver } from "../../i18n/messages";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentPresentations } from "../../state/presentation";
@@ -13,7 +15,20 @@ import { environmentSession, readEnvironmentScope } from "../../state/session";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
 
 // Mirrors apps/web/src/voice/voiceOwnerLifecycle.ts against the mobile atom registry.
-export function readVoiceOwner(environmentId: EnvironmentId, threadId: ThreadId): VoiceOwner {
+export function readVoiceOwner(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  resolve: MessageResolver = m,
+): VoiceOwner {
+  return readCurrentVoiceOwner(environmentId, threadId, resolve, true);
+}
+
+function readCurrentVoiceOwner(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  resolve: MessageResolver,
+  requireReady: boolean,
+): VoiceOwner {
   const thread = appAtomRegistry.get(
     environmentThreadShells.threadShellAtom({ environmentId, threadId }),
   );
@@ -26,17 +41,21 @@ export function readVoiceOwner(environmentId: EnvironmentId, threadId: ThreadId)
     environment.connection.phase !== "connected" ||
     !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
   ) {
-    throw new Error("Voice needs a connected, authorized conversation.");
+    throw new Error(
+      resolve(
+        msg("Voice needs a connected environment and permission to operate this conversation."),
+      ),
+    );
   }
   if (thread.activeProviderThreadId === null) {
-    throw new Error("Send a message in this conversation before starting voice.");
+    throw new Error(resolve(msg("Send a message in this conversation before starting voice.")));
   }
   const detail = appAtomRegistry.get(
     environmentThreadDetails.stateAtom({ environmentId, threadId }),
   );
   const projection = Option.getOrNull(detail.data);
   if (detail.status === "deleted" || Option.isSome(detail.error)) {
-    throw new Error("The voice conversation is unavailable.");
+    throw new Error(resolve(msg("The voice conversation is unavailable.")));
   }
   const providerThread = projection?.providerThreads.find(
     (provider) => provider.id === thread.activeProviderThreadId,
@@ -45,20 +64,21 @@ export function readVoiceOwner(environmentId: EnvironmentId, threadId: ThreadId)
   const session = projection?.providerSessions.find(
     (candidate) => candidate.id === providerSessionId,
   );
+  if (session && session.driver !== "codex") {
+    throw new Error(resolve(msg("Voice conversations are available for Codex threads only.")));
+  }
   if (
     !providerSessionId ||
     !session ||
-    session.status === "stopped" ||
-    session.status === "error" ||
-    providerThread?.status === "closed" ||
-    providerThread?.status === "error"
+    (session.status !== "ready" &&
+      (requireReady || (session.status !== "running" && session.status !== "waiting"))) ||
+    (providerThread?.status !== "idle" && providerThread?.status !== "active")
   ) {
     throw new Error(
-      "Voice needs a loaded provider session. Send a message in this conversation first.",
+      resolve(
+        msg("Voice needs a loaded provider session. Send a message in this conversation first."),
+      ),
     );
-  }
-  if (session.driver !== "codex") {
-    throw new Error("Realtime voice is currently available for loaded Codex conversations.");
   }
   return {
     environmentId,
@@ -66,7 +86,7 @@ export function readVoiceOwner(environmentId: EnvironmentId, threadId: ThreadId)
     providerInstanceId: thread.providerInstanceId,
     providerThreadId: thread.activeProviderThreadId,
     providerSessionId,
-    threadTitle: thread.title || "Untitled conversation",
+    threadTitle: thread.title || resolve(msg("Untitled conversation")),
     environmentLabel: environment.entry.target.label,
     accountId: appAtomRegistry.get(managedRelaySessionAtom)?.accountId ?? null,
   };
@@ -81,7 +101,11 @@ export function validateVoiceOwner(owner: VoiceOwner): void {
     current.accountId !== owner.accountId
   ) {
     throw new Error(
-      "The conversation's provider or account changed. Select it again before starting voice.",
+      m(
+        msg(
+          "The conversation's provider or account changed. Select it again before starting voice.",
+        ),
+      ),
     );
   }
 }
@@ -91,19 +115,21 @@ export function watchVoiceOwner(owner: VoiceOwner, lost: (reason: string) => voi
   const accountId = owner.accountId;
   const validate = () => {
     try {
-      const current = readVoiceOwner(owner.environmentId, owner.threadId);
+      const current = readCurrentVoiceOwner(owner.environmentId, owner.threadId, m, false);
       if (
         current.providerInstanceId !== owner.providerInstanceId ||
         current.providerThreadId !== owner.providerThreadId ||
         current.providerSessionId !== owner.providerSessionId
       ) {
-        lost("Voice ended because the conversation's provider changed.");
+        lost(m(msg("Voice ended because the conversation's provider changed.")));
       }
       if ((appAtomRegistry.get(managedRelaySessionAtom)?.accountId ?? null) !== accountId) {
-        lost("Voice ended because the signed-in account changed.");
+        lost(m(msg("Voice ended because the signed-in account changed.")));
       }
     } catch {
-      lost("Voice ended because its conversation, connection, or permission is unavailable.");
+      lost(
+        m(msg("Voice ended because its conversation, connection, or permission is unavailable.")),
+      );
     }
   };
   const cleanups = [

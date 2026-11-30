@@ -20,13 +20,22 @@ public final class T3RealtimeVoiceAudioModule: Module {
     }
 
     OnDestroy {
-      session.clearRevokedListener(module: self)
-      _ = session.end(module: self)
+      session.moduleDestroyed(self)
     }
 
-    AsyncFunction("prepare") { (owner: String) throws -> Double in
+    Function("beginStartup") { () throws -> Double in
       do {
-        return Double(try session.prepare(owner: owner, module: self).generation)
+        return Double(try session.beginStartup())
+      } catch let error as T3RealtimeVoiceSessionError {
+        throw RealtimeVoiceAudioException(error.rawValue)
+      }
+    }
+    AsyncFunction("prepare") { (owner: String, startup: Double) throws -> Double in
+      guard let startup = UInt64(exactly: startup) else {
+        throw RealtimeVoiceAudioException(T3RealtimeVoiceSessionError.interrupted.rawValue)
+      }
+      do {
+        return Double(try session.prepare(owner: owner, module: self, startup: startup).generation)
       } catch let error as T3RealtimeVoiceSessionError {
         throw RealtimeVoiceAudioException(error.rawValue)
       }
@@ -52,6 +61,10 @@ public final class T3RealtimeVoiceAudioModule: Module {
 
     AsyncFunction("end") { (owner: String) -> Bool in
       session.end(module: self, owner: owner)
+    }
+
+    AsyncFunction("endAndWait") { (owner: String, promise: Promise) in
+      session.endAndWait(module: self, owner: owner) { ended in promise.resolve(ended) }
     }
 
     Function("snapshot") {

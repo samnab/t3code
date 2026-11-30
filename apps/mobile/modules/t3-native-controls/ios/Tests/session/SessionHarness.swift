@@ -38,6 +38,14 @@ final class T3RealtimeVoiceAudioDevice {
   }
   func faultCapture() { fault() }
   /// Models a running audio unit that only the ADM thread may stop.
+  var leaseExpiryCount: UInt64 = 0
+  var leaseElapsed = false
+  func checkSendLease() {
+    guard leaseElapsed, openEpoch != 0 else { return }
+    leaseElapsed = false
+    leaseExpiryCount += 1
+    fault()
+  }
   var unitLive = false
   /// Blocks posted to the fake ADM thread; `runADM` runs them.
   var adm: [() -> Void] = []
@@ -63,6 +71,12 @@ final class T3RealtimeVoiceAudioDevice {
   }
   func renewLease(forEpoch epoch: UInt64, leaseSeconds: Double) -> Bool { captureArmed && epoch == openEpoch }
   func closeGate(forEpoch epoch: UInt64) -> Bool { openEpoch = 0; return true }
+}
+
+extension T3RealtimeVoiceSession {
+  func prepare(owner: String, module: AnyObject) throws -> Owner {
+    try prepare(owner: owner, module: module, startup: beginStartup())
+  }
 }
 
 final class FakeModule {}
@@ -408,6 +422,114 @@ func check(_ ok: Bool, _ what: String) {
       check(!session.ownsAudioSession && !audio.active, "\(reason): owner and audio session released without JS")
       check(faultEvents.count == before + 1 && faultEvents.last?.0 == reason && faultEvents.last?.1 == faultedOwner,
         "\(reason): reported once with its reason")
+    }
+
+    // A deliberate end joins native teardown; cancellation cannot announce off before release.
+    _ = try session.prepare(owner: "barrier", module: a)
+    device.unitLive = true
+    var completed = 0
+    session.endAndWait(module: a, owner: "barrier") { ended in
+      check(
+        ended && !device.unitLive && !audio.active && !session.ownsAudioSession,
+        "end completion follows audio-unit teardown and session deactivation")
+      completed += 1
+    }
+    session.endAndWait(module: a, owner: "barrier") { _ in completed += 1 }
+    check(
+      completed == 0 && session.ownsAudioSession && device.adm.count == 1,
+      "repeated end waits behind one native release")
+    settle()
+    check(completed == 2, "all end waiters complete exactly once")
+    _ = try session.prepare(owner: "replacement", module: a)
+    session.endAndWait(module: a, owner: "barrier") { ended in
+      check(!ended, "stale end cannot touch replacement")
+    }
+    check(device.captureArmed, "replacement survives stale cleanup")
+    _ = session.end(module: a)
+    settle()
+
+    _ = try session.prepare(owner: "deactivation", module: a)
+    audio.failDeactivation = true
+    var confirmedRelease: Bool?
+    session.endAndWait(module: a, owner: "deactivation") { confirmedRelease = $0 }
+    settle()
+    check(confirmedRelease == false, "failed deactivation cannot confirm native release")
+    check(
+      audio.active && session.ownsAudioSession && !device.captureArmed,
+      "deactivation failure retains ownership with capture disarmed")
+    audio.failDeactivation = false
+    session.endAndWait(module: a, owner: "deactivation") { confirmedRelease = $0 }
+    settle()
+    check(
+      confirmedRelease == true && !audio.active && !session.ownsAudioSession,
+      "retry confirms release only after deactivation succeeds")
+
+    for reason in ["leaseExpired", "backgroundGraceExpired"] {
+      let expired = try session.prepare(owner: "expiry", module: a)
+      var expiredEvents: [(String, T3RealtimeVoiceSession.Owner)] = []
+      session.setRevokedListener(module: a) { expiredEvents.append(($0, $1)) }
+      if reason == "leaseExpired" {
+        _ = try session.openGate(owner: "expiry", module: a, leaseSeconds: 10)
+        device.leaseElapsed = true
+        faultWatches.drainLive()
+      } else {
+        // No send epoch: grace expiry must terminate muted calls too.
+        session.backgroundGraceExpired()
+        session.backgroundGraceExpired()
+      }
+      check(!device.captureArmed && expiredEvents.isEmpty, "\(reason): closes before reporting")
+      check(device.adm.count == 1, "\(reason): one native teardown without JS")
+      settle()
+      check(!session.ownsAudioSession && !audio.active, "\(reason): native owner fully released")
+      let reported = expiredEvents.first
+      check(
+        expiredEvents.count == 1 && reported?.0 == reason && reported?.1 == expired,
+        "\(reason): accurate terminal reason reported once")
+    }
+
+    session.applicationDidBecomeActive()
+    let pendingStartup = try session.beginStartup()
+    session.backgroundGraceExpired()
+    check(
+      (try? session.prepare(owner: "pending-permission", module: a, startup: pendingStartup)) == nil
+        && !device.captureArmed,
+      "grace expiry without an owner rejects late prepare")
+    session.applicationDidBecomeActive()
+    let latePrepare = try? session.prepare(
+      owner: "pending-permission", module: a, startup: pendingStartup)
+    check(
+      latePrepare == nil,
+      "foregrounding does not revive a Start that expired during permission")
+    _ = try session.prepare(owner: "fresh-start", module: a)
+    check(device.captureArmed, "fresh Start can prepare after foregrounding")
+    _ = session.end(module: a)
+    settle()
+
+    let destroyed = FakeModule()
+    _ = try session.prepare(owner: "orphaned", module: destroyed)
+    audio.failDeactivation = true
+    session.moduleDestroyed(destroyed)
+    settle()
+    session.endAndWait(module: b, owner: "new-module") { confirmedRelease = $0 }
+    settle()
+    check(
+      confirmedRelease == false && session.ownsAudioSession && !device.captureArmed,
+      "replacement module stays blocked while orphaned deactivation fails")
+    check(
+      (try? session.prepare(owner: "new-module", module: b)) == nil,
+      "replacement cannot arm before orphaned deactivation succeeds")
+    audio.failDeactivation = false
+    session.endAndWait(module: b, owner: "new-module") { confirmedRelease = $0 }
+    settle()
+    check(
+      confirmedRelease == true && !audio.active && !session.ownsAudioSession,
+      "replacement module can release a disarmed orphan")
+    if (try? session.prepare(owner: "new-module", module: b)) != nil {
+      check(device.captureArmed, "explicit Start after orphaned release arms capture")
+      _ = session.end(module: b)
+      settle()
+    } else {
+      check(false, "explicit Start after orphaned release succeeds")
     }
 
     if failures == 0 { print("T3RealtimeVoiceSession harness: all checks passed") }

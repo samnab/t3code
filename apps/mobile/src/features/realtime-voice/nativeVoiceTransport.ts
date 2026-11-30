@@ -1,10 +1,16 @@
 import type { VoiceTransport } from "@t3tools/client-runtime/realtime-voice";
+import { msg } from "gt-react-native";
+import { m } from "../../i18n/messages";
 
 import type { RealtimeVoiceAudio } from "../../native/realtimeVoiceAudio";
 
 interface TransportEvents {
   connected(): void;
   failed(reason: string): void;
+}
+
+interface MobileVoiceTransport extends VoiceTransport {
+  close(): void | Promise<void>;
 }
 
 /**
@@ -16,21 +22,43 @@ export type MobileVoiceTransportFactory = (
   audio: RealtimeVoiceAudio,
   nativeOwner: string,
   events: TransportEvents & { prepared(generation: number): void },
-) => VoiceTransport;
+) => MobileVoiceTransport;
 
-// No transport until native WebRTC is proven on a device. Start stays unavailable meanwhile.
-export const mobileVoiceTransport: MobileVoiceTransportFactory | null = null;
+export async function releaseNativeVoiceAudio(audio: RealtimeVoiceAudio, owner: string) {
+  let confirmed: boolean;
+  try {
+    confirmed = await audio.end(owner);
+  } catch (error) {
+    if (audio.snapshot().owned) throw error;
+    return;
+  }
+  if (!confirmed && audio.snapshot().owned) {
+    throw new Error(m(msg("Native voice audio is still in use.")));
+  }
+}
 
-function describeRevocation(reason: string): string {
+export function describeRevocation(reason: string): string {
   switch (reason) {
     case "interruption":
-      return "Microphone off. A call or another app interrupted voice. Start a new call when ready.";
+      return m(
+        msg(
+          "Microphone off. A call or another app interrupted voice. Start a new call when ready.",
+        ),
+      );
     case "mediaServicesReset":
-      return "Microphone off. iOS reset its audio services. Start a new call when ready.";
+      return m(msg("Microphone off. iOS reset its audio services. Start a new call when ready."));
     case "audioFault":
-      return "Microphone off. The audio device failed. Start a new call when ready.";
+      return m(msg("Microphone off. The audio device failed. Start a new call when ready."));
+    case "leaseExpired":
+      return m(msg("Microphone off. The native audio lease expired. Start a new call when ready."));
+    case "backgroundGraceExpired":
+      return m(
+        msg(
+          "Microphone off. Voice ended when background time expired. Start a new call when ready.",
+        ),
+      );
     default:
-      return "Microphone off. The audio route changed. Start a new call when ready.";
+      return m(msg("Microphone off. The audio route changed. Start a new call when ready."));
   }
 }
 
@@ -43,7 +71,7 @@ export function createRevocableTransport(
   factory: MobileVoiceTransportFactory,
   nativeOwner: string,
   events: TransportEvents,
-): VoiceTransport {
+): MobileVoiceTransport {
   let generation: number | null = null;
   let open = true;
   const subscription = audio.addRevokedListener((event) => {
@@ -54,7 +82,7 @@ export function createRevocableTransport(
     subscription.remove();
     events.failed(describeRevocation(event.reason));
   });
-  let transport: VoiceTransport;
+  let transport: MobileVoiceTransport;
   try {
     transport = factory(audio, nativeOwner, {
       connected: () => events.connected(),
@@ -78,10 +106,18 @@ export function createRevocableTransport(
     enableMicrophone: () => {
       if (open) transport.enableMicrophone();
     },
+    ...(transport.setMicMuted
+      ? {
+          setMicMuted: (muted: boolean) => {
+            if (open) transport.setMicMuted?.(muted);
+          },
+        }
+      : {}),
+    ...(transport.levels ? { levels: transport.levels } : {}),
     close: () => {
       open = false;
       subscription.remove();
-      transport.close();
+      return transport.close();
     },
   };
 }

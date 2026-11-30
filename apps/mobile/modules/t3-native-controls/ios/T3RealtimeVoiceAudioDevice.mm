@@ -63,6 +63,10 @@ uint64_t SecondsToHostTicks(double seconds) {
   BOOL _playoutInitialized, _recordingInitialized, _playing, _recording;
 }
 
+- (uint64_t)leaseExpiryCount {
+  return _gate.leaseExpirations();
+}
+
 + (instancetype)shared {
   static T3RealtimeVoiceAudioDevice *device;
   static dispatch_once_t once;
@@ -190,7 +194,13 @@ uint64_t SecondsToHostTicks(double seconds) {
   return _gate.renew(epoch, LeaseNowNanos(), LeaseNanos(leaseSeconds));
 }
 
-- (BOOL)closeGateForEpoch:(uint64_t)epoch { return _gate.close(epoch); }
+- (BOOL)closeGateForEpoch:(uint64_t)epoch {
+  return _gate.close(epoch, LeaseNowNanos());
+}
+
+- (void)checkSendLease {
+  _gate.checkLease(LeaseNowNanos());
+}
 
 #pragma mark - IO callbacks (real-time thread: no locks, no allocation, no ObjC messaging)
 
