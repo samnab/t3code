@@ -448,6 +448,22 @@ func check(_ ok: Bool, _ what: String) {
     _ = session.end(module: a)
     settle()
 
+    _ = try session.prepare(owner: "deactivation", module: a)
+    audio.failDeactivation = true
+    var confirmedRelease: Bool?
+    session.endAndWait(module: a, owner: "deactivation") { confirmedRelease = $0 }
+    settle()
+    check(confirmedRelease == false, "failed deactivation cannot confirm native release")
+    check(
+      audio.active && session.ownsAudioSession && !device.captureArmed,
+      "deactivation failure retains ownership with capture disarmed")
+    audio.failDeactivation = false
+    session.endAndWait(module: a, owner: "deactivation") { confirmedRelease = $0 }
+    settle()
+    check(
+      confirmedRelease == true && !audio.active && !session.ownsAudioSession,
+      "retry confirms release only after deactivation succeeds")
+
     for reason in ["leaseExpired", "backgroundGraceExpired"] {
       let expired = try session.prepare(owner: "expiry", module: a)
       var expiredEvents: [(String, T3RealtimeVoiceSession.Owner)] = []

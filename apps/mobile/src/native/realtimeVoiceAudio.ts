@@ -34,13 +34,10 @@ export interface RealtimeVoiceAudio {
   /** Extends an open epoch. Never reopens a closed or expired one. */
   readonly renewLease: (epoch: number, leaseSeconds: number) => boolean;
   readonly closeGate: (epoch: number) => boolean;
-  /** Resolves only after native capture teardown and audio-session deactivation finish. */
+  /** True after capture teardown and confirmed audio-session deactivation. */
   readonly end: (owner: string) => Promise<boolean>;
   readonly snapshot: () => RealtimeVoiceAudioSnapshot;
-  /** Terminal fault notification, stamped with owner and generation. Native capture and
-   * audio-session release have already finished. Deliberate ends resolve `end` instead.
-   * A new capture always requires a new user action.
-   */
+  /** Terminal fault notification after teardown is attempted, stamped with owner and generation. */
   readonly addRevokedListener: (listener: (event: RealtimeVoiceAudioRevoked) => void) => {
     remove: () => void;
   };

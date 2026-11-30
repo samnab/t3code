@@ -25,7 +25,14 @@ export type MobileVoiceTransportFactory = (
 ) => MobileVoiceTransport;
 
 export async function releaseNativeVoiceAudio(audio: RealtimeVoiceAudio, owner: string) {
-  if (!(await audio.end(owner)) && audio.snapshot().owned) {
+  let confirmed: boolean;
+  try {
+    confirmed = await audio.end(owner);
+  } catch (error) {
+    if (audio.snapshot().owned) throw error;
+    return;
+  }
+  if (!confirmed && audio.snapshot().owned) {
     throw new Error(m(msg("Native voice audio is still in use.")));
   }
 }

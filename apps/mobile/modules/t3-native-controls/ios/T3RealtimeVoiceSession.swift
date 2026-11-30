@@ -89,19 +89,18 @@ final class T3RealtimeVoiceSession {
   private var authorizedRoute: Route?
   // The latest observer fault, stamped with the device fault count it produced.
   private var observerFault: (count: UInt64, reason: String)?
-  // An ended owner whose audio unit is still being torn down: the session stays active,
-  // and nothing may prepare, until the device reports the unit gone.
+  // Retain ownership through audio-unit teardown and AVAudioSession deactivation.
   private var releasing = false
   private var releasingOwner: Owner?
-  private var releaseCompletions: [() -> Void] = []
+  private var releaseNeedsRetry = false
+  private var releaseCompletions: [(Bool) -> Void] = []
   private var listener: (module: ObjectIdentifier, notify: Listener)?
 
   /// Read by other audio-session users (video preview, dictation) so they leave voice alone,
   /// including while a release is pending: it still restores and deactivates the session.
   var ownsAudioSession: Bool { stateLock.withLock { observed != nil || releasing } }
 
-  /// Receives faults that ended owners prepared by `module`, once the gate is closed and the
-  /// owner, audio unit and audio session are released. A deliberate `end` reports nothing.
+  /// Reports native faults after the gate closes and teardown has been attempted.
   func setRevokedListener(module: AnyObject, _ notify: @escaping (String, Owner) -> Void) {
     stateLock.withLock { listener = (ObjectIdentifier(module), notify) }
   }
@@ -257,18 +256,22 @@ final class T3RealtimeVoiceSession {
     }
   }
 
-  /// Completes only after the matching owner's audio unit and AVAudioSession are released.
-  /// Repeated cleanup joins the same release; it cannot tear down a replacement owner.
+  /// Confirms release only after audio-unit teardown and session deactivation.
+  /// Repeated cleanup joins the pending release or retries failed deactivation.
   func endAndWait(module: AnyObject, owner token: String, completion: @escaping (Bool) -> Void) {
     let immediate: Bool? = lock.withLock {
       let moduleId = ObjectIdentifier(module)
       if let owner, owner.module == moduleId, owner.token == token {
-        releaseCompletions.append { completion(true) }
+        releaseCompletions.append(completion)
         endLocked(owner, restore: previous, reason: nil)
         return nil
       }
       if let ended = releasingOwner, ended.module == moduleId, ended.token == token {
-        releaseCompletions.append { completion(true) }
+        releaseCompletions.append(completion)
+        if releaseNeedsRetry {
+          releaseNeedsRetry = false
+          Self.controlQueue.async { [weak self] in self?.released(ended, reason: nil) }
+        }
         return nil
       }
       return false
@@ -310,25 +313,35 @@ final class T3RealtimeVoiceSession {
     }
     owner = nil
     releasingOwner = ended
-    previous = nil
+    previous = restore
     device.endCapture { [weak self] in
-      Self.controlQueue.async { self?.released(ended, restore: restore, reason: reason) }
+      Self.controlQueue.async { self?.released(ended, reason: reason) }
     }
   }
 
-  /// Control queue, once the ended owner's audio unit is gone. Prepare is busy until here.
-  private func released(_ ended: Owner, restore: Restore?, reason: String?) {
-    let completions: [() -> Void] = lock.withLock {
+  /// Control queue, after audio-unit teardown. Prepare stays busy until deactivation succeeds.
+  private func released(_ ended: Owner, reason: String?) {
+    let (confirmed, completions) = lock.withLock {
       let session = AVAudioSession.sharedInstance()
-      if let restore { try? session.setCategory(restore.0, mode: restore.1, options: restore.2) }
-      try? session.setActive(false, options: [.notifyOthersOnDeactivation])
-      stateLock.withLock { releasing = false }
-      releasingOwner = nil
+      if let restore = previous {
+        try? session.setCategory(restore.0, mode: restore.1, options: restore.2)
+      }
+      let confirmed: Bool
+      do {
+        try session.setActive(false, options: [.notifyOthersOnDeactivation])
+        stateLock.withLock { releasing = false }
+        releasingOwner = nil
+        previous = nil
+        confirmed = true
+      } catch {
+        releaseNeedsRetry = true
+        confirmed = false
+      }
       let completions = releaseCompletions
       releaseCompletions = []
-      return completions
+      return (confirmed, completions)
     }
-    for complete in completions { complete() }
+    for complete in completions { complete(confirmed) }
     if let reason { notify(reason, ended) }
   }
 

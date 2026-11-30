@@ -10,6 +10,9 @@ public final class T3BackgroundGraceSubscriber: ExpoAppDelegateSubscriber {
       T3RealtimeVoiceSession.shared.backgroundGraceExpired()
       self?.endTask(application)
     }
+    if task == .invalid {
+      T3RealtimeVoiceSession.shared.backgroundGraceExpired()
+    }
   }
 
   public func applicationDidBecomeActive(_ application: UIApplication) {

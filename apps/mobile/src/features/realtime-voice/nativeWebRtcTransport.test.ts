@@ -102,6 +102,16 @@ it("never acquires input without permission or native device adoption", async ()
   await transport.close();
 });
 
+it("confirms release when the bridge rejects after native ownership is gone", async () => {
+  const end = Promise.withResolvers<boolean>();
+  const { audio, transport } = setup(() => end.promise);
+  await transport.acquireMicrophone();
+  const cleanup = transport.close();
+  vi.spyOn(audio, "snapshot").mockReturnValue({ ...audio.snapshot(), owned: false });
+  end.reject(new Error("native reply lost"));
+  await expect(cleanup).resolves.toBeUndefined();
+});
+
 it("finishes native teardown while capture is pending and disposes late tracks", async () => {
   const nativeRelease = Promise.withResolvers<boolean>();
   const endEntered = Promise.withResolvers<void>();

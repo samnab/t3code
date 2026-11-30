@@ -78,7 +78,9 @@ public final class AVAudioSession {
     self.category = category; self.mode = mode; self.categoryOptions = options
   }
   public private(set) var active = false
+  public var failDeactivation = false
   public func setActive(_ active: Bool, options: SetActiveOptions = []) throws {
+    if !active && failDeactivation { throw NSError(domain: "MockAVFoundation", code: 1) }
     if active { AVAudioSession.onPoint?("setActive") }
     self.active = active
     if active { onActivate?() }
