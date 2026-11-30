@@ -37,6 +37,7 @@ interface RealtimeVoiceContext {
   readonly snapshot: VoiceSnapshot;
   /** Requires the installed native gated audio device and a WebRTC transport. */
   readonly available: boolean;
+  readonly canRetryRelease: boolean;
   /** Rejects with a user-facing message when voice cannot start. */
   readonly start: (environmentId: EnvironmentId, threadId: ThreadId) => Promise<void>;
   readonly end: () => void;
@@ -100,6 +101,7 @@ export function RealtimeVoiceProvider({ children }: { readonly children: ReactNo
       value={{
         snapshot,
         available: owner.available,
+        canRetryRelease: owner.canRetryRelease,
         start: async (environmentId, threadId) => {
           try {
             await owner.start(readVoiceOwner(environmentId, threadId));

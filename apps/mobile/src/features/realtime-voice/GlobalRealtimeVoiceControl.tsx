@@ -21,7 +21,8 @@ const readRoute = () =>
  * ended with a reason stays visible until dismissed so a revocation is never silent. */
 export function GlobalRealtimeVoiceControl() {
   const gt = useGT();
-  const { snapshot, end, pause, resume, setMicMuted, returnToOwner } = useRealtimeVoice();
+  const { snapshot, canRetryRelease, end, pause, resume, setMicMuted, returnToOwner } =
+    useRealtimeVoice();
   const route = useSyncExternalStore(subscribeRoute, readRoute);
   const [dismissed, setDismissed] = useState<VoiceSnapshot | null>(null);
   if (snapshot === dismissed) return null;
@@ -31,6 +32,7 @@ export function GlobalRealtimeVoiceControl() {
   const control = (
     <RealtimeVoiceBanner
       snapshot={snapshot}
+      canRetryRelease={canRetryRelease}
       onEnd={end}
       onPause={pause}
       onResume={() => {
@@ -61,6 +63,7 @@ export function GlobalRealtimeVoiceControl() {
 
 function RealtimeVoiceBanner(props: {
   readonly snapshot: VoiceSnapshot;
+  readonly canRetryRelease: boolean;
   readonly onEnd: () => void;
   readonly onPause: () => void;
   readonly onResume: () => void;
@@ -77,11 +80,14 @@ function RealtimeVoiceBanner(props: {
   const sending = snapshot.mode === "transmitting" && !snapshot.micMuted;
   const owner = snapshot.owner;
   const off = snapshot.mode === "off";
-  const stopping = off
-    ? gt("Dismiss")
-    : snapshot.mode === "connecting"
-      ? gt("Cancel")
-      : gt("Stop session");
+  const dismiss = off && !props.canRetryRelease;
+  const stopping = props.canRetryRelease
+    ? gt("Retry microphone release")
+    : dismiss
+      ? gt("Dismiss")
+      : snapshot.mode === "connecting"
+        ? gt("Cancel")
+        : gt("Stop session");
   return (
     <View pointerEvents="box-none" className="absolute inset-x-0 top-0 items-center px-3">
       <View
@@ -117,9 +123,13 @@ function RealtimeVoiceBanner(props: {
           />
           <BannerAction
             danger
-            text={off || snapshot.mode === "connecting" ? stopping : gt("Stop")}
+            text={
+              dismiss || props.canRetryRelease || snapshot.mode === "connecting"
+                ? stopping
+                : gt("Stop")
+            }
             label={stopping}
-            onPress={off ? props.onDismiss : props.onEnd}
+            onPress={dismiss ? props.onDismiss : props.onEnd}
           />
         </View>
         {expanded ? (

@@ -5931,5 +5931,12 @@
   "1f6c4bcebe5f3443": "The conversation's provider or account changed. Select it again before starting voice.",
   "15b87eaf9792563a": "Voice ended because the conversation's provider changed.",
   "e74be8ca65664d17": "Voice ended because the signed-in account changed.",
-  "3211a3ac8088eb0c": "Voice ended because its conversation, connection, or permission is unavailable."
+  "3211a3ac8088eb0c": "Voice ended because its conversation, connection, or permission is unavailable.",
+  "6a93a904c385d7ff": "Retry microphone release",
+  "4ddc4229bf1528d5": "Native voice audio is still in use.",
+  "a438669de5ff9343": "The microphone is in use. Try starting voice again when it is free.",
+  "a45b7fbd78633783": "The current audio route cannot record and play audio for voice.",
+  "550414ea2a45d817": "Voice audio setup was interrupted. Start a new call when ready.",
+  "f5af605aa9b4954d": "Could not prepare audio for voice. Start a new call when ready.",
+  "e0b8020c29bcd11e": "Finish dictation before starting a voice conversation."
 }

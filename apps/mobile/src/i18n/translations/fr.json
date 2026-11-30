@@ -5923,5 +5923,12 @@
   "1f6c4bcebe5f3443": "Le fournisseur ou le compte de cette conversation a changé. Sélectionnez de nouveau la conversation avant de lancer un appel vocal.",
   "15b87eaf9792563a": "L’appel vocal a pris fin car le fournisseur de cette conversation a changé.",
   "e74be8ca65664d17": "L’appel vocal a pris fin car le compte connecté a changé.",
-  "3211a3ac8088eb0c": "L’appel vocal a pris fin car la conversation, la connexion ou l’autorisation est indisponible."
+  "3211a3ac8088eb0c": "L’appel vocal a pris fin car la conversation, la connexion ou l’autorisation est indisponible.",
+  "6a93a904c385d7ff": "Réessayer de libérer le microphone",
+  "4ddc4229bf1528d5": "L’audio natif de l’appel vocal est toujours utilisé.",
+  "a438669de5ff9343": "Le microphone est utilisé. Réessayez de lancer un appel vocal quand il sera libre.",
+  "a45b7fbd78633783": "Le routage audio actuel ne permet pas d’enregistrer et de lire le son de l’appel.",
+  "550414ea2a45d817": "La configuration audio a été interrompue. Lancez un nouvel appel quand vous le souhaitez.",
+  "f5af605aa9b4954d": "Impossible de préparer l’audio de l’appel. Lancez un nouvel appel quand vous le souhaitez.",
+  "e0b8020c29bcd11e": "Terminez la dictée avant de lancer un appel vocal."
 }

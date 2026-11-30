@@ -5929,5 +5929,12 @@
   "1f6c4bcebe5f3443": "Der Anbieter oder das Konto dieser Unterhaltung hat sich geändert. Wähle die Unterhaltung erneut aus, bevor du ein Sprachgespräch startest.",
   "15b87eaf9792563a": "Das Sprachgespräch wurde beendet, weil sich der Anbieter der Unterhaltung geändert hat.",
   "e74be8ca65664d17": "Das Sprachgespräch wurde beendet, weil sich das angemeldete Konto geändert hat.",
-  "3211a3ac8088eb0c": "Das Sprachgespräch wurde beendet, weil die Unterhaltung, die Verbindung oder die Berechtigung nicht verfügbar ist."
+  "3211a3ac8088eb0c": "Das Sprachgespräch wurde beendet, weil die Unterhaltung, die Verbindung oder die Berechtigung nicht verfügbar ist.",
+  "6a93a904c385d7ff": "Mikrofon erneut freigeben",
+  "4ddc4229bf1528d5": "Das native Audiomodul für Sprachgespräche ist noch in Benutzung.",
+  "a438669de5ff9343": "Das Mikrofon ist in Benutzung. Versuche es erneut, sobald es frei ist.",
+  "a45b7fbd78633783": "Über die aktuelle Audioverbindung ist keine Aufnahme und Wiedergabe für Sprachgespräche möglich.",
+  "550414ea2a45d817": "Die Einrichtung des Sprachgesprächs wurde unterbrochen. Starte bei Bedarf einen neuen Anruf.",
+  "f5af605aa9b4954d": "Das Audio für das Sprachgespräch konnte nicht eingerichtet werden. Starte bei Bedarf einen neuen Anruf.",
+  "e0b8020c29bcd11e": "Beende das Diktieren, bevor du ein Sprachgespräch startest."
 }

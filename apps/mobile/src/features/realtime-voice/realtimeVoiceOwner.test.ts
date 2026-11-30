@@ -7,6 +7,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { m } from "../../i18n/messages";
 
 import type {
   RealtimeVoiceAudio,
@@ -42,6 +43,10 @@ function setup(
 ) {
   const revokedListeners = new Set<(event: RealtimeVoiceAudioRevoked) => void>();
   let nativeBusy = false;
+  const end = vi.fn(async () => {
+    nativeBusy = false;
+    return true;
+  });
   const audio: RealtimeVoiceAudio = {
     beginStartup: () => 0,
     prepare: async () => {
@@ -52,7 +57,7 @@ function setup(
     openGate: () => 1,
     renewLease: () => true,
     closeGate: () => true,
-    end: async () => true,
+    end,
     snapshot: () => ({
       installed: true,
       adopted: true,
@@ -124,6 +129,7 @@ function setup(
   return {
     owner,
     arbiter,
+    end,
     transport,
     nativeOwners,
     closed,
@@ -145,9 +151,9 @@ function untilOff(owner: MobileRealtimeVoiceOwner): Promise<void> {
 }
 
 describe("createMobileRealtimeVoiceOwner", () => {
-  it("keeps the microphone claimed and blocks a queued Start when native release rejects", async () => {
+  it("blocks replacement after failed native release until a later Stop succeeds", async () => {
     const cleanup = Promise.withResolvers<void>();
-    const { owner, transport, arbiter } = setup({ cleanup: cleanup.promise });
+    const { owner, transport, arbiter, end, nativeOwners } = setup({ cleanup: cleanup.promise });
     await owner.start(OWNER);
     owner.end();
     const restart = owner.start(OWNER);
@@ -157,6 +163,15 @@ describe("createMobileRealtimeVoiceOwner", () => {
     expect(owner.getSnapshot().reason).toContain("native release failed");
     expect(arbiter.acquire("dictation")).toBe(false);
     expect(transport).toHaveBeenCalledTimes(1);
+
+    const recovered = untilOff(owner);
+    owner.end();
+    expect(end).toHaveBeenCalledWith(nativeOwners[0]);
+    await recovered;
+    expect(owner.getSnapshot().replacementBlocked).toBe(false);
+    expect(arbiter.holder()).toBeNull();
+    await owner.start(OWNER);
+    expect(owner.getSnapshot().mode).toBe("transmitting");
   });
 
   it("a later Stop cancels an explicit restart waiting for native release", async () => {
@@ -269,7 +284,7 @@ describe("createMobileRealtimeVoiceOwner", () => {
     const { owner, arbiter, transport } = setup();
 
     expect(arbiter.acquire("dictation")).toBe(true);
-    await expect(owner.start(OWNER)).rejects.toThrow(VOICE_BLOCKED_BY_DICTATION);
+    await expect(owner.start(OWNER)).rejects.toThrow(m(VOICE_BLOCKED_BY_DICTATION));
     expect(transport).not.toHaveBeenCalled();
     expect(owner.getSnapshot().mode).toBe("off");
     arbiter.release("dictation");

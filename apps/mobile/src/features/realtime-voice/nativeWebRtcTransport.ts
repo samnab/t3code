@@ -4,7 +4,38 @@ import type { MediaStream, RTCPeerConnection } from "react-native-webrtc";
 import { m } from "../../i18n/messages";
 
 import { createNativeMicGate } from "./nativeMicGate";
-import { describeRevocation, type MobileVoiceTransportFactory } from "./nativeVoiceTransport";
+import {
+  describeRevocation,
+  releaseNativeVoiceAudio,
+  type MobileVoiceTransportFactory,
+} from "./nativeVoiceTransport";
+
+function describePrepareError(error: unknown): string {
+  const code = typeof error === "object" && error !== null && "code" in error ? error.code : null;
+  switch (code) {
+    case "ERR_REALTIME_VOICE_BACKGROUNDGRACEEXPIRED":
+      return describeRevocation("backgroundGraceExpired");
+    case "ERR_REALTIME_VOICE_BUSY":
+      return m(msg("The microphone is in use. Try starting voice again when it is free."));
+    case "ERR_REALTIME_VOICE_PERMISSIONDENIED":
+      return m(
+        msg("Microphone permission denied. Allow microphone access in Settings to start voice."),
+      );
+    case "ERR_REALTIME_VOICE_INVALIDROUTE":
+      return m(msg("The current audio route cannot record and play audio for voice."));
+    case "ERR_REALTIME_VOICE_UNAVAILABLE":
+      return m(msg("Native gated WebRTC audio is unavailable."));
+    case "ERR_REALTIME_VOICE_INTERRUPTED":
+      return m(msg("Voice audio setup was interrupted. Start a new call when ready."));
+    default:
+      return m(msg("Could not prepare audio for voice. Start a new call when ready."));
+  }
+}
+
+function releaseStream(stream: MediaStream) {
+  stream.getTracks().forEach((track) => track.stop());
+  stream.release();
+}
 
 /** Uses only the custom iOS audio device; an unadopted device fails before attaching input. */
 export const createNativeWebRtcTransport: MobileVoiceTransportFactory = (audio, owner, events) => {
@@ -19,37 +50,35 @@ export const createNativeWebRtcTransport: MobileVoiceTransportFactory = (audio, 
     if (!peer || closed) throw new Error(m(msg("Voice connection is closed.")));
     return peer;
   };
-  let capture: Promise<void> | null = null;
+  const cancelled = Promise.withResolvers<void>();
+  let preparing: Promise<number> | undefined;
   let cleanup: Promise<void> | null = null;
-  const releaseResources = () => {
-    peer?.close();
-    peer = null;
-    stream?.getTracks().forEach((track) => track.stop());
-    stream?.release();
-    stream = null;
-  };
   const close = () => {
     if (cleanup !== null) return cleanup;
     closed = true;
     gate.close();
     if (lease !== null) clearInterval(lease);
     cancelIce?.();
-    releaseResources();
-    // getUserMedia and native prepare cannot be aborted. End only after their late result
-    // is disposed, then keep the reservation until native AVAudioSession release completes.
+    cancelled.resolve();
+    peer?.close();
+    peer = null;
+    if (stream) releaseStream(stream);
+    stream = null;
+    // Only native prepare can create an owner after Stop. Late WebRTC tracks are disposed separately.
     cleanup = (async () => {
-      try {
-        await capture;
-      } catch {
-        /* Startup failure still requires native cleanup. */
-      }
-      releaseResources();
-      await audio.end(owner);
+      if (preparing) await preparing.catch(() => {});
+      await releaseNativeVoiceAudio(audio, owner);
     })();
     return cleanup;
   };
   const acquireMicrophone = async () => {
-    const startup = audio.beginStartup();
+    if (closed) return;
+    let startup: number;
+    try {
+      startup = audio.beginStartup();
+    } catch (error) {
+      throw new Error(describePrepareError(error), { cause: error });
+    }
     const permission = await requestRecordingPermissionsAsync();
     if (!permission.granted) {
       throw new Error(
@@ -57,8 +86,17 @@ export const createNativeWebRtcTransport: MobileVoiceTransportFactory = (audio, 
       );
     }
     if (closed) return;
-    events.prepared(await audio.prepare(owner, startup));
+    let generation: number;
+    try {
+      preparing = audio.prepare(owner, startup);
+      generation = await preparing;
+    } catch (error) {
+      throw new Error(describePrepareError(error), { cause: error });
+    } finally {
+      preparing = undefined;
+    }
     if (closed) return;
+    events.prepared(generation);
     // Import only on an explicit start, after the native owner has armed capture.
     const rtc = await import("react-native-webrtc");
     if (closed) return;
@@ -83,26 +121,16 @@ export const createNativeWebRtcTransport: MobileVoiceTransportFactory = (audio, 
       }
     });
     const captured = await rtc.mediaDevices.getUserMedia({ audio: true, video: false });
+    if (closed) {
+      releaseStream(captured);
+      return;
+    }
     stream = captured;
-    if (closed) return;
     captured.getAudioTracks().forEach((track) => requirePeer().addTrack(track, captured));
     requirePeer().createDataChannel("oai-events");
   };
   return {
-    acquireMicrophone: () => {
-      capture = acquireMicrophone().catch((error: unknown) => {
-        if (
-          typeof error === "object" &&
-          error !== null &&
-          "code" in error &&
-          error.code === "ERR_REALTIME_VOICE_BACKGROUNDGRACEEXPIRED"
-        ) {
-          throw new Error(describeRevocation("backgroundGraceExpired"), { cause: error });
-        }
-        throw error;
-      });
-      return capture;
-    },
+    acquireMicrophone: () => Promise.race([acquireMicrophone(), cancelled.promise]),
     createOffer: async () => {
       // The library's createOffer return type is unvalidated; validate its boundary here.
       const offer: unknown = await requirePeer().createOffer({ offerToReceiveAudio: true });

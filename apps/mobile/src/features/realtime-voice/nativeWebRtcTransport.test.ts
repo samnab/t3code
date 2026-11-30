@@ -102,7 +102,7 @@ it("never acquires input without permission or native device adoption", async ()
   await transport.close();
 });
 
-it("joins late capture disposal and native session release in one close barrier", async () => {
+it("finishes native teardown while capture is pending and disposes late tracks", async () => {
   const nativeRelease = Promise.withResolvers<boolean>();
   const endEntered = Promise.withResolvers<void>();
   const captureEntered = Promise.withResolvers<void>();
@@ -124,20 +124,21 @@ it("joins late capture disposal and native session release in one close barrier"
   await captureEntered.promise;
   const cleanup = transport.close();
   expect(transport.close()).toBe(cleanup);
-  expect(audio.end).not.toHaveBeenCalled();
+  expect(audio.end).toHaveBeenCalledTimes(1);
   let finished = false;
   const completed = Promise.resolve(cleanup).then(() => {
     finished = true;
   });
-  lateCapture.resolve(captured);
-  await acquiring;
   await endEntered.promise;
-  expect(rtc.track.stop).toHaveBeenCalledTimes(1);
-  expect(rtc.release).toHaveBeenCalledTimes(1);
-  expect(rtc.addTrack).not.toHaveBeenCalled();
   expect(finished).toBe(false);
   nativeRelease.resolve(true);
   await completed;
+  await acquiring;
+  lateCapture.resolve(captured);
+  await lateCapture.promise;
+  expect(rtc.track.stop).toHaveBeenCalledTimes(1);
+  expect(rtc.release).toHaveBeenCalledTimes(1);
+  expect(rtc.addTrack).not.toHaveBeenCalled();
   expect(audio.end).toHaveBeenCalledTimes(1);
   expect(rtc.peerClose).toHaveBeenCalledTimes(1);
 });

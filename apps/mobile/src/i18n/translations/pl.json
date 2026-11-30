@@ -5931,5 +5931,12 @@
   "1f6c4bcebe5f3443": "Dostawca lub konto tej rozmowy uległy zmianie. Wybierz rozmowę ponownie, zanim rozpoczniesz połączenie głosowe.",
   "15b87eaf9792563a": "Połączenie głosowe zakończyło się, ponieważ zmienił się dostawca rozmowy.",
   "e74be8ca65664d17": "Połączenie głosowe zakończyło się, ponieważ zmieniło się zalogowane konto.",
-  "3211a3ac8088eb0c": "Połączenie głosowe zakończyło się, ponieważ rozmowa, połączenie lub uprawnienia są niedostępne."
+  "3211a3ac8088eb0c": "Połączenie głosowe zakończyło się, ponieważ rozmowa, połączenie lub uprawnienia są niedostępne.",
+  "6a93a904c385d7ff": "Spróbuj ponownie zwolnić mikrofon",
+  "4ddc4229bf1528d5": "Natywny dźwięk połączenia głosowego jest nadal w użyciu.",
+  "a438669de5ff9343": "Mikrofon jest w użyciu. Spróbuj ponownie rozpocząć połączenie, gdy będzie wolny.",
+  "a45b7fbd78633783": "Bieżąca ścieżka audio nie pozwala nagrywać i odtwarzać dźwięku podczas połączenia głosowego.",
+  "550414ea2a45d817": "Przerwano konfigurację dźwięku. Rozpocznij nowe połączenie, gdy zechcesz.",
+  "f5af605aa9b4954d": "Nie udało się przygotować dźwięku połączenia. Rozpocznij nowe połączenie, gdy zechcesz.",
+  "e0b8020c29bcd11e": "Zakończ dyktowanie przed rozpoczęciem połączenia głosowego."
 }

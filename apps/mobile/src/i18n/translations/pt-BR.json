@@ -5923,5 +5923,12 @@
   "1f6c4bcebe5f3443": "O provedor ou a conta desta conversa mudou. Selecione a conversa novamente antes de iniciar uma chamada de voz.",
   "15b87eaf9792563a": "A conversa por voz terminou porque o provedor da conversa mudou.",
   "e74be8ca65664d17": "A conversa por voz terminou porque a conta conectada mudou.",
-  "3211a3ac8088eb0c": "A conversa por voz terminou porque a conversa, a conexão ou a permissão deixou de estar disponível."
+  "3211a3ac8088eb0c": "A conversa por voz terminou porque a conversa, a conexão ou a permissão deixou de estar disponível.",
+  "6a93a904c385d7ff": "Tentar liberar o microfone novamente",
+  "4ddc4229bf1528d5": "O áudio nativo da chamada ainda está em uso.",
+  "a438669de5ff9343": "O microfone está em uso. Tente iniciar a chamada novamente quando ele estiver livre.",
+  "a45b7fbd78633783": "A rota de áudio atual não permite gravar e reproduzir áudio para a chamada.",
+  "550414ea2a45d817": "A configuração do áudio da chamada foi interrompida. Inicie uma nova chamada quando quiser.",
+  "f5af605aa9b4954d": "Não foi possível preparar o áudio da chamada. Inicie uma nova chamada quando quiser.",
+  "e0b8020c29bcd11e": "Termine o ditado antes de iniciar uma conversa por voz."
 }

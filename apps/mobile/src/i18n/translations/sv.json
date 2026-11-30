@@ -5929,5 +5929,12 @@
   "1f6c4bcebe5f3443": "Konversationens leverantör eller konto har ändrats. Välj konversationen igen innan du startar ett röstsamtal.",
   "15b87eaf9792563a": "Röstsamtalet avslutades eftersom konversationens leverantör ändrades.",
   "e74be8ca65664d17": "Röstsamtalet avslutades eftersom det inloggade kontot ändrades.",
-  "3211a3ac8088eb0c": "Röstsamtalet avslutades eftersom konversationen, anslutningen eller behörigheten inte är tillgänglig."
+  "3211a3ac8088eb0c": "Röstsamtalet avslutades eftersom konversationen, anslutningen eller behörigheten inte är tillgänglig.",
+  "6a93a904c385d7ff": "Försök frigöra mikrofonen igen",
+  "4ddc4229bf1528d5": "Röstsamtalets inbyggda ljud används fortfarande.",
+  "a438669de5ff9343": "Mikrofonen används. Försök starta samtalet igen när den är ledig.",
+  "a45b7fbd78633783": "Den aktuella ljudvägen kan inte spela in och spela upp ljud för röstsamtalet.",
+  "550414ea2a45d817": "Ljudkonfigurationen avbröts. Starta ett nytt samtal när du är redo.",
+  "f5af605aa9b4954d": "Det gick inte att förbereda ljudet för röstsamtalet. Starta ett nytt samtal när du är redo.",
+  "e0b8020c29bcd11e": "Avsluta dikteringen innan du startar ett röstsamtal."
 }

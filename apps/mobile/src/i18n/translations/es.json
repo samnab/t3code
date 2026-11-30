@@ -5923,5 +5923,12 @@
   "1f6c4bcebe5f3443": "Cambió el proveedor o la cuenta de la conversación. Vuelve a seleccionarla antes de iniciar una conversación de voz.",
   "15b87eaf9792563a": "La conversación de voz terminó porque cambió el proveedor de la conversación.",
   "e74be8ca65664d17": "La conversación de voz terminó porque cambió la cuenta con la que iniciaste sesión.",
-  "3211a3ac8088eb0c": "La conversación de voz terminó porque la conversación, la conexión o el permiso ya no están disponibles."
+  "3211a3ac8088eb0c": "La conversación de voz terminó porque la conversación, la conexión o el permiso ya no están disponibles.",
+  "6a93a904c385d7ff": "Reintentar liberar el micrófono",
+  "4ddc4229bf1528d5": "El audio nativo de la llamada sigue en uso.",
+  "a438669de5ff9343": "El micrófono está en uso. Intenta iniciar la llamada cuando esté libre.",
+  "a45b7fbd78633783": "La ruta de audio actual no permite grabar y reproducir audio para la llamada.",
+  "550414ea2a45d817": "Se interrumpió la configuración del audio. Inicia una nueva llamada cuando quieras.",
+  "f5af605aa9b4954d": "No se pudo preparar el audio para la llamada. Inicia una nueva llamada cuando quieras.",
+  "e0b8020c29bcd11e": "Termina el dictado antes de iniciar una conversación de voz."
 }

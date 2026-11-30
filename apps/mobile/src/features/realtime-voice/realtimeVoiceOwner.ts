@@ -7,13 +7,19 @@ import { m } from "../../i18n/messages";
 
 import type { RealtimeVoiceAudio } from "../../native/realtimeVoiceAudio";
 import type { MicrophoneArbiter } from "./microphoneArbiter";
-import { createRevocableTransport, type MobileVoiceTransportFactory } from "./nativeVoiceTransport";
+import {
+  createRevocableTransport,
+  releaseNativeVoiceAudio,
+  type MobileVoiceTransportFactory,
+} from "./nativeVoiceTransport";
 
 type ControllerDeps = Parameters<typeof createRealtimeVoiceController>[0];
 const STARTUP_TIMEOUT_MS = 45_000;
 
 export const VOICE_UNAVAILABLE = "Voice conversations are not available on this device yet.";
-export const VOICE_BLOCKED_BY_DICTATION = "Finish dictation before starting a voice conversation.";
+export const VOICE_BLOCKED_BY_DICTATION = msg(
+  "Finish dictation before starting a voice conversation.",
+);
 
 /**
  * The app's single realtime voice owner on mobile. It drives the shared privacy controller and
@@ -30,37 +36,42 @@ export function createMobileRealtimeVoiceOwner(
 ) {
   const { audio, transport, arbiter } = deps;
   let releasing = false;
-  let releaseFailure: string | null = null;
+  let releaseFailure: { reason: string; retry: () => Promise<void> } | null = null;
   let cancelStartup: (() => void) | undefined;
   let startupTimedOut = false;
+  const trackRelease = (release: Promise<void>, retry: () => Promise<void>) => {
+    releasing = true;
+    void release.then(
+      () => {
+        releaseFailure = null;
+        releasing = false;
+        publish();
+      },
+      (error: unknown) => {
+        releaseFailure = {
+          reason: m(
+            msg("Could not confirm microphone release. New calls are blocked. {error}", {
+              error: deps.describeError(error),
+            }),
+          ),
+          retry,
+        };
+        releasing = false;
+        publish();
+      },
+    );
+  };
   const controller = createRealtimeVoiceController({
     ...deps,
     createTransport: (events) => {
       if (audio === null || transport === null) throw new Error(VOICE_UNAVAILABLE);
-      const nativeTransport = createRevocableTransport(
-        audio,
-        transport,
-        deps.createOperationId(),
-        events,
-      );
+      const nativeOwner = deps.createOperationId();
+      const nativeTransport = createRevocableTransport(audio, transport, nativeOwner, events);
       return {
         ...nativeTransport,
         close: () => {
           const release = nativeTransport.close();
-          if (!release) return;
-          releasing = true;
-          const settled = () => {
-            releasing = false;
-            publish();
-          };
-          void release.then(settled, (error: unknown) => {
-            releaseFailure = m(
-              msg("Could not confirm microphone release. New calls are blocked. {error}", {
-                error: deps.describeError(error),
-              }),
-            );
-            settled();
-          });
+          if (release) trackRelease(release, () => releaseNativeVoiceAudio(audio, nativeOwner));
         },
       };
     },
@@ -92,7 +103,7 @@ export function createMobileRealtimeVoiceOwner(
     if (releaseFailure !== null) {
       next = {
         ...next,
-        reason: [next.reason, releaseFailure].filter(Boolean).join(" "),
+        reason: [next.reason, releaseFailure.reason].filter(Boolean).join(" "),
         replacementBlocked: true,
       };
     } else if (!releasing && (next.mode === "off" || (startupTimedOut && next.mode === "ending"))) {
@@ -106,6 +117,9 @@ export function createMobileRealtimeVoiceOwner(
   let startRequest = 0;
   return {
     available: audio !== null && transport !== null,
+    get canRetryRelease() {
+      return releaseFailure !== null;
+    },
     /** Only for an explicit user action. Nothing restarts a call on its own. */
     start: async (owner: VoiceOwner) => {
       const request = ++startRequest;
@@ -121,7 +135,7 @@ export function createMobileRealtimeVoiceOwner(
       }
       if (request !== startRequest) return;
       if (snapshot.mode !== "off" || snapshot.replacementBlocked) return;
-      if (!arbiter.acquire("realtime-voice")) throw new Error(VOICE_BLOCKED_BY_DICTATION);
+      if (!arbiter.acquire("realtime-voice")) throw new Error(m(VOICE_BLOCKED_BY_DICTATION));
       try {
         await controller.start(owner);
       } finally {
@@ -132,6 +146,10 @@ export function createMobileRealtimeVoiceOwner(
     end: (reason: string | null = null) => {
       startRequest += 1;
       controller.end(reason);
+      if (reason === null && !releasing && releaseFailure !== null) {
+        const { retry } = releaseFailure;
+        trackRelease(retry(), retry);
+      }
     },
     pause: controller.pause,
     resume: async (owner: VoiceOwner) => {

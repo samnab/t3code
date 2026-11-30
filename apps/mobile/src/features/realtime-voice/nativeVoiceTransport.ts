@@ -24,6 +24,12 @@ export type MobileVoiceTransportFactory = (
   events: TransportEvents & { prepared(generation: number): void },
 ) => MobileVoiceTransport;
 
+export async function releaseNativeVoiceAudio(audio: RealtimeVoiceAudio, owner: string) {
+  if (!(await audio.end(owner)) && audio.snapshot().owned) {
+    throw new Error(m(msg("Native voice audio is still in use.")));
+  }
+}
+
 export function describeRevocation(reason: string): string {
   switch (reason) {
     case "interruption":
