@@ -505,6 +505,33 @@ func check(_ ok: Bool, _ what: String) {
     _ = session.end(module: a)
     settle()
 
+    let destroyed = FakeModule()
+    _ = try session.prepare(owner: "orphaned", module: destroyed)
+    audio.failDeactivation = true
+    session.moduleDestroyed(destroyed)
+    settle()
+    session.endAndWait(module: b, owner: "new-module") { confirmedRelease = $0 }
+    settle()
+    check(
+      confirmedRelease == false && session.ownsAudioSession && !device.captureArmed,
+      "replacement module stays blocked while orphaned deactivation fails")
+    check(
+      (try? session.prepare(owner: "new-module", module: b)) == nil,
+      "replacement cannot arm before orphaned deactivation succeeds")
+    audio.failDeactivation = false
+    session.endAndWait(module: b, owner: "new-module") { confirmedRelease = $0 }
+    settle()
+    check(
+      confirmedRelease == true && !audio.active && !session.ownsAudioSession,
+      "replacement module can release a disarmed orphan")
+    if (try? session.prepare(owner: "new-module", module: b)) != nil {
+      check(device.captureArmed, "explicit Start after orphaned release arms capture")
+      _ = session.end(module: b)
+      settle()
+    } else {
+      check(false, "explicit Start after orphaned release succeeds")
+    }
+
     if failures == 0 { print("T3RealtimeVoiceSession harness: all checks passed") }
     exit(failures == 0 ? 0 : 1)
   }

@@ -20,8 +20,7 @@ public final class T3RealtimeVoiceAudioModule: Module {
     }
 
     OnDestroy {
-      session.clearRevokedListener(module: self)
-      _ = session.end(module: self)
+      session.moduleDestroyed(self)
     }
 
     Function("beginStartup") { () throws -> Double in

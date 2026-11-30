@@ -92,6 +92,7 @@ final class T3RealtimeVoiceSession {
   // Retain ownership through audio-unit teardown and AVAudioSession deactivation.
   private var releasing = false
   private var releasingOwner: Owner?
+  private var releaseIsOrphaned = false
   private var releaseNeedsRetry = false
   private var releaseCompletions: [(Bool) -> Void] = []
   private var listener: (module: ObjectIdentifier, notify: Listener)?
@@ -256,6 +257,19 @@ final class T3RealtimeVoiceSession {
     }
   }
 
+  func moduleDestroyed(_ module: AnyObject) {
+    clearRevokedListener(module: module)
+    let moduleId = ObjectIdentifier(module)
+    lock.withLock {
+      if let owner, owner.module == moduleId {
+        endLocked(owner, restore: previous, reason: nil)
+      }
+      if releasingOwner?.module == moduleId {
+        releaseIsOrphaned = true
+      }
+    }
+  }
+
   /// Confirms release only after audio-unit teardown and session deactivation.
   /// Repeated cleanup joins the pending release or retries failed deactivation.
   func endAndWait(module: AnyObject, owner token: String, completion: @escaping (Bool) -> Void) {
@@ -266,7 +280,9 @@ final class T3RealtimeVoiceSession {
         endLocked(owner, restore: previous, reason: nil)
         return nil
       }
-      if let ended = releasingOwner, ended.module == moduleId, ended.token == token {
+      if let ended = releasingOwner,
+        releaseIsOrphaned || (ended.module == moduleId && ended.token == token)
+      {
         releaseCompletions.append(completion)
         if releaseNeedsRetry {
           releaseNeedsRetry = false
@@ -331,6 +347,7 @@ final class T3RealtimeVoiceSession {
         try session.setActive(false, options: [.notifyOthersOnDeactivation])
         stateLock.withLock { releasing = false }
         releasingOwner = nil
+        releaseIsOrphaned = false
         previous = nil
         confirmed = true
       } catch {
