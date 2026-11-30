@@ -24,9 +24,19 @@ public final class T3RealtimeVoiceAudioModule: Module {
       _ = session.end(module: self)
     }
 
-    AsyncFunction("prepare") { (owner: String) throws -> Double in
+    Function("beginStartup") { () throws -> Double in
       do {
-        return Double(try session.prepare(owner: owner, module: self).generation)
+        return Double(try session.beginStartup())
+      } catch let error as T3RealtimeVoiceSessionError {
+        throw RealtimeVoiceAudioException(error.rawValue)
+      }
+    }
+    AsyncFunction("prepare") { (owner: String, startup: Double) throws -> Double in
+      guard let startup = UInt64(exactly: startup) else {
+        throw RealtimeVoiceAudioException(T3RealtimeVoiceSessionError.interrupted.rawValue)
+      }
+      do {
+        return Double(try session.prepare(owner: owner, module: self, startup: startup).generation)
       } catch let error as T3RealtimeVoiceSessionError {
         throw RealtimeVoiceAudioException(error.rawValue)
       }

@@ -43,6 +43,7 @@ function setup(
   const revokedListeners = new Set<(event: RealtimeVoiceAudioRevoked) => void>();
   let nativeBusy = false;
   const audio: RealtimeVoiceAudio = {
+    beginStartup: () => 0,
     prepare: async () => {
       if (nativeBusy) throw new Error("busy");
       nativeBusy = true;
@@ -80,7 +81,7 @@ function setup(
       acquireMicrophone: async () => {
         options.captureStarted?.();
         await options.capture;
-        events.prepared(await nativeAudio.prepare(nativeOwner));
+        events.prepared(await nativeAudio.prepare(nativeOwner, nativeAudio.beginStartup()));
       },
       createOffer: async () => "offer",
       setLocalDescription: async () => {},
@@ -144,6 +145,20 @@ function untilOff(owner: MobileRealtimeVoiceOwner): Promise<void> {
 }
 
 describe("createMobileRealtimeVoiceOwner", () => {
+  it("keeps the microphone claimed and blocks a queued Start when native release rejects", async () => {
+    const cleanup = Promise.withResolvers<void>();
+    const { owner, transport, arbiter } = setup({ cleanup: cleanup.promise });
+    await owner.start(OWNER);
+    owner.end();
+    const restart = owner.start(OWNER);
+    cleanup.reject(new Error("native release failed"));
+    await restart;
+    expect(owner.getSnapshot()).toMatchObject({ mode: "off", replacementBlocked: true });
+    expect(owner.getSnapshot().reason).toContain("native release failed");
+    expect(arbiter.acquire("dictation")).toBe(false);
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
   it("a later Stop cancels an explicit restart waiting for native release", async () => {
     const cleanup = Promise.withResolvers<void>();
     const { owner, transport, arbiter } = setup({ cleanup: cleanup.promise });

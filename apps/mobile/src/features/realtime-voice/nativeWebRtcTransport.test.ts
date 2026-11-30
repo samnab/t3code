@@ -41,6 +41,7 @@ function setup(end: () => Promise<boolean> = async () => true) {
   });
   let epoch = 0;
   const audio: RealtimeVoiceAudio = {
+    beginStartup: () => 0,
     prepare: vi.fn(async () => 7),
     snapshot: () => ({
       installed: true,

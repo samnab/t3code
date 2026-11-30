@@ -14,6 +14,7 @@ public final class T3BackgroundGraceSubscriber: ExpoAppDelegateSubscriber {
 
   public func applicationDidBecomeActive(_ application: UIApplication) {
     endTask(application)
+    T3RealtimeVoiceSession.shared.applicationDidBecomeActive()
   }
 
   private func endTask(_ application: UIApplication) {

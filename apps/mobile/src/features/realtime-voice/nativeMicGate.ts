@@ -1,3 +1,5 @@
+import { msg } from "gt-react-native";
+import { m } from "../../i18n/messages";
 import type { RealtimeVoiceAudio } from "../../native/realtimeVoiceAudio";
 
 /** Mute changes only the native send epoch. Reopening discards pre-unmute input. */
@@ -16,7 +18,8 @@ export function createNativeMicGate(
   const open = () => {
     if (closed || !enabled || muted) return;
     epoch = audio.openGate(owner, 10);
-    if (epoch === 0) throw new Error("Microphone off. Native audio could not open the send gate.");
+    if (epoch === 0)
+      throw new Error(m(msg("Microphone off. Native audio could not open the send gate.")));
   };
   return {
     enable: () => {

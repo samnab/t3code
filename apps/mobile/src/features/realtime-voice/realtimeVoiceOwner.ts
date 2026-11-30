@@ -2,12 +2,15 @@ import {
   createRealtimeVoiceController,
   type VoiceOwner,
 } from "@t3tools/client-runtime/realtime-voice";
+import { msg } from "gt-react-native";
+import { m } from "../../i18n/messages";
 
 import type { RealtimeVoiceAudio } from "../../native/realtimeVoiceAudio";
 import type { MicrophoneArbiter } from "./microphoneArbiter";
 import { createRevocableTransport, type MobileVoiceTransportFactory } from "./nativeVoiceTransport";
 
 type ControllerDeps = Parameters<typeof createRealtimeVoiceController>[0];
+const STARTUP_TIMEOUT_MS = 45_000;
 
 export const VOICE_UNAVAILABLE = "Voice conversations are not available on this device yet.";
 export const VOICE_BLOCKED_BY_DICTATION = "Finish dictation before starting a voice conversation.";
@@ -27,6 +30,9 @@ export function createMobileRealtimeVoiceOwner(
 ) {
   const { audio, transport, arbiter } = deps;
   let releasing = false;
+  let releaseFailure: string | null = null;
+  let cancelStartup: (() => void) | undefined;
+  let startupTimedOut = false;
   const controller = createRealtimeVoiceController({
     ...deps,
     createTransport: (events) => {
@@ -47,7 +53,14 @@ export function createMobileRealtimeVoiceOwner(
             releasing = false;
             publish();
           };
-          void release.then(settled, settled);
+          void release.then(settled, (error: unknown) => {
+            releaseFailure = m(
+              msg("Could not confirm microphone release. New calls are blocked. {error}", {
+                error: deps.describeError(error),
+              }),
+            );
+            settled();
+          });
         },
       };
     },
@@ -63,9 +76,28 @@ export function createMobileRealtimeVoiceOwner(
   // The shared controller closes transport synchronously. Keep the ending state
   // and microphone claim until the native session also finishes releasing audio.
   const publish = () => {
-    const next = controller.getSnapshot();
+    let next = controller.getSnapshot();
+    if (next.mode === "connecting" && snapshot.mode !== "connecting") {
+      startupTimedOut = false;
+      cancelStartup = deps.scheduleExpiry(deps.now() + STARTUP_TIMEOUT_MS, () => {
+        if (controller.getSnapshot().mode !== "connecting") return;
+        startupTimedOut = true;
+        controller.end(m(msg("Voice startup timed out. Microphone off.")));
+      });
+    } else if (next.mode !== "connecting") {
+      cancelStartup?.();
+      cancelStartup = undefined;
+    }
     if (releasing && (next.mode === "off" || next.mode === "paused")) return;
-    if (next.mode === "off") arbiter.release("realtime-voice");
+    if (releaseFailure !== null) {
+      next = {
+        ...next,
+        reason: [next.reason, releaseFailure].filter(Boolean).join(" "),
+        replacementBlocked: true,
+      };
+    } else if (!releasing && (next.mode === "off" || (startupTimedOut && next.mode === "ending"))) {
+      arbiter.release("realtime-voice");
+    }
     if (snapshot === next) return;
     snapshot = next;
     for (const listener of listeners) listener();
@@ -88,7 +120,7 @@ export function createMobileRealtimeVoiceOwner(
         });
       }
       if (request !== startRequest) return;
-      if (snapshot.mode !== "off") return;
+      if (snapshot.mode !== "off" || snapshot.replacementBlocked) return;
       if (!arbiter.acquire("realtime-voice")) throw new Error(VOICE_BLOCKED_BY_DICTATION);
       try {
         await controller.start(owner);
@@ -103,7 +135,8 @@ export function createMobileRealtimeVoiceOwner(
     },
     pause: controller.pause,
     resume: async (owner: VoiceOwner) => {
-      if (snapshot.mode === "paused") await controller.resume(owner);
+      if (snapshot.mode === "paused" && !snapshot.replacementBlocked)
+        await controller.resume(owner);
     },
     setMicMuted: controller.setMicMuted,
     getSnapshot: () => snapshot,

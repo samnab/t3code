@@ -1,8 +1,10 @@
 import { requestRecordingPermissionsAsync } from "expo-audio";
+import { msg } from "gt-react-native";
 import type { MediaStream, RTCPeerConnection } from "react-native-webrtc";
+import { m } from "../../i18n/messages";
 
 import { createNativeMicGate } from "./nativeMicGate";
-import type { MobileVoiceTransportFactory } from "./nativeVoiceTransport";
+import { describeRevocation, type MobileVoiceTransportFactory } from "./nativeVoiceTransport";
 
 /** Uses only the custom iOS audio device; an unadopted device fails before attaching input. */
 export const createNativeWebRtcTransport: MobileVoiceTransportFactory = (audio, owner, events) => {
@@ -14,7 +16,7 @@ export const createNativeWebRtcTransport: MobileVoiceTransportFactory = (audio, 
   let lease: ReturnType<typeof setInterval> | null = null;
   const gate = createNativeMicGate(audio, owner);
   const requirePeer = () => {
-    if (!peer || closed) throw new Error("Voice connection is closed.");
+    if (!peer || closed) throw new Error(m(msg("Voice connection is closed.")));
     return peer;
   };
   let capture: Promise<void> | null = null;
@@ -47,20 +49,22 @@ export const createNativeWebRtcTransport: MobileVoiceTransportFactory = (audio, 
     return cleanup;
   };
   const acquireMicrophone = async () => {
+    const startup = audio.beginStartup();
     const permission = await requestRecordingPermissionsAsync();
     if (!permission.granted) {
       throw new Error(
-        "Microphone permission denied. Allow microphone access in Settings to start voice.",
+        m(msg("Microphone permission denied. Allow microphone access in Settings to start voice.")),
       );
     }
     if (closed) return;
-    events.prepared(await audio.prepare(owner));
+    events.prepared(await audio.prepare(owner, startup));
     if (closed) return;
     // Import only on an explicit start, after the native owner has armed capture.
     const rtc = await import("react-native-webrtc");
     if (closed) return;
     peer = new rtc.RTCPeerConnection({});
-    if (!audio.snapshot().adopted) throw new Error("Native gated WebRTC audio is unavailable.");
+    if (!audio.snapshot().adopted)
+      throw new Error(m(msg("Native gated WebRTC audio is unavailable.")));
     peer.addEventListener("connectionstatechange", () => {
       if (closed) return;
       if (peer?.connectionState === "connected") {
@@ -73,7 +77,9 @@ export const createNativeWebRtcTransport: MobileVoiceTransportFactory = (audio, 
       }
       if (peer?.connectionState === "failed" || peer?.connectionState === "disconnected") {
         gate.close();
-        events.failed("Microphone off. Voice connection was lost. Start a new call when ready.");
+        events.failed(
+          m(msg("Microphone off. Voice connection was lost. Start a new call when ready.")),
+        );
       }
     });
     const captured = await rtc.mediaDevices.getUserMedia({ audio: true, video: false });
@@ -84,7 +90,17 @@ export const createNativeWebRtcTransport: MobileVoiceTransportFactory = (audio, 
   };
   return {
     acquireMicrophone: () => {
-      capture = acquireMicrophone();
+      capture = acquireMicrophone().catch((error: unknown) => {
+        if (
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          error.code === "ERR_REALTIME_VOICE_BACKGROUNDGRACEEXPIRED"
+        ) {
+          throw new Error(describeRevocation("backgroundGraceExpired"), { cause: error });
+        }
+        throw error;
+      });
       return capture;
     },
     createOffer: async () => {
@@ -96,7 +112,7 @@ export const createNativeWebRtcTransport: MobileVoiceTransportFactory = (audio, 
         !("sdp" in offer) ||
         typeof offer.sdp !== "string"
       ) {
-        throw new Error("WebRTC returned no voice offer.");
+        throw new Error(m(msg("WebRTC returned no voice offer.")));
       }
       return offer.sdp;
     },
@@ -117,11 +133,11 @@ export const createNativeWebRtcTransport: MobileVoiceTransportFactory = (audio, 
         };
         const timeout = setTimeout(() => {
           cleanup();
-          reject(new Error("Voice connection timed out gathering network candidates."));
+          reject(new Error(m(msg("Voice connection timed out gathering network candidates."))));
         }, 15_000);
         cancelIce = () => {
           cleanup();
-          reject(new Error("Voice connection cancelled."));
+          reject(new Error(m(msg("Voice connection cancelled."))));
         };
         current.addEventListener("icegatheringstatechange", changed);
         changed();
@@ -129,7 +145,7 @@ export const createNativeWebRtcTransport: MobileVoiceTransportFactory = (audio, 
     },
     localSdp: () => {
       const sdp = requirePeer().localDescription?.sdp;
-      if (!sdp) throw new Error("WebRTC returned no local voice description.");
+      if (!sdp) throw new Error(m(msg("WebRTC returned no local voice description.")));
       return sdp;
     },
     setRemoteDescription: (sdp) => requirePeer().setRemoteDescription({ type: "answer", sdp }),
@@ -141,9 +157,7 @@ export const createNativeWebRtcTransport: MobileVoiceTransportFactory = (audio, 
       lease = setInterval(() => {
         if (!gate.renew()) {
           gate.close();
-          events.failed(
-            "Microphone off. The native audio lease expired. Start a new call when ready.",
-          );
+          events.failed(describeRevocation("leaseExpired"));
         }
       }, 2_000);
     },

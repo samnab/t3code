@@ -194,7 +194,13 @@ uint64_t SecondsToHostTicks(double seconds) {
   return _gate.renew(epoch, LeaseNowNanos(), LeaseNanos(leaseSeconds));
 }
 
-- (BOOL)closeGateForEpoch:(uint64_t)epoch { return _gate.close(epoch); }
+- (BOOL)closeGateForEpoch:(uint64_t)epoch {
+  return _gate.close(epoch, LeaseNowNanos());
+}
+
+- (void)checkSendLease {
+  _gate.checkLease(LeaseNowNanos());
+}
 
 #pragma mark - IO callbacks (real-time thread: no locks, no allocation, no ObjC messaging)
 

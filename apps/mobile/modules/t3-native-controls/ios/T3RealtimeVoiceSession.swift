@@ -6,13 +6,14 @@ enum T3RealtimeVoiceSessionError: String, Error {
   case permissionDenied
   case notOwner
   case interrupted
+  case backgroundGraceExpired
   case invalidRoute
 }
 
 /// Owns AVAudioSession for realtime voice between an explicit `prepare` and `end`.
 /// Native observers close the send gate synchronously, before any JS hears about it, and
 /// any genuine fault ends the owner natively; only a new `prepare` captures again.
-/// Nothing here runs at launch; the module calls in only on a JS user action.
+/// Capture starts only after an explicit user action.
 ///
 /// Owners are bound to the module instance that prepared them, so a destroyed module's
 /// cleanup cannot end a replacement module's session.
@@ -82,6 +83,8 @@ final class T3RealtimeVoiceSession {
   // `observed`, checking and revoking under `stateLock`. A callback already running for an
   // ended owner therefore cannot revoke, or speak for, its replacement.
   private let stateLock = NSLock()
+  private var startupGeneration: UInt64 = 0
+  private var graceExpired = false
   private var observed: Owner?
   private var authorizedRoute: Route?
   // The latest observer fault, stamped with the device fault count it produced.
@@ -109,9 +112,20 @@ final class T3RealtimeVoiceSession {
     }
   }
 
-  /// Starts a fresh capture lifetime: any open epoch closes, and the caller opens a new one.
-  func prepare(owner token: String, module: AnyObject) throws -> Owner {
+  /// Stamps Start before the permission prompt. Foregrounding never restores the stamp.
+  func beginStartup() throws -> UInt64 {
+    try stateLock.withLock {
+      guard !graceExpired else { throw T3RealtimeVoiceSessionError.backgroundGraceExpired }
+      return startupGeneration
+    }
+  }
+
+  /// Starts a fresh capture lifetime and closes any previous send epoch.
+  func prepare(owner token: String, module: AnyObject, startup: UInt64) throws -> Owner {
     try lock.withLock {
+      guard try beginStartup() == startup else {
+        throw T3RealtimeVoiceSessionError.backgroundGraceExpired
+      }
       // The attempt starts here, at native lock entry, not at the JS tap; anything revoked
       // before this read belongs to the previous lifetime. The device counter covers
       // observers, IO faults and WebRTC stops. The success path below makes exactly one
@@ -146,13 +160,16 @@ final class T3RealtimeVoiceSession {
       if owner == nil, session.category == .playAndRecord, session.mode != .voiceChat {
         throw T3RealtimeVoiceSessionError.busy
       }
-      stopFaultWatch()
       let candidate = owner ?? Owner(token: token, generation: nextGeneration, module: moduleId)
-      if owner == nil { nextGeneration += 1 }
-      stateLock.withLock {
+      try stateLock.withLock {
+        guard !graceExpired, startupGeneration == startup else {
+          throw T3RealtimeVoiceSessionError.backgroundGraceExpired
+        }
         observed = candidate
         authorizedRoute = nil
       }
+      stopFaultWatch()
+      if owner == nil { nextGeneration += 1 }
       // A fresh capture lifetime: any open epoch closes, and the caller opens a new one.
       device.revokeCapture()
       let restore = owner == nil ? (session.category, session.mode, session.categoryOptions) : previous
@@ -196,7 +213,9 @@ final class T3RealtimeVoiceSession {
   /// audio session natively, whether or not JS is running. It never reopens anything.
   func drainFault(_ stamp: Incarnation) {
     lock.withLock {
-      guard incarnation == stamp, let reason = faultReason(since: stamp.faults) else { return }
+      guard incarnation == stamp else { return }
+      device.checkSendLease()
+      guard let reason = faultReason(since: stamp.faults) else { return }
       endLocked(stamp.owner, restore: previous, reason: reason)
     }
   }
@@ -259,11 +278,22 @@ final class T3RealtimeVoiceSession {
 
   /// The OS background task expires even when JS cannot run, including during mic-only mute.
   func backgroundGraceExpired() {
-    lock.withLock {
-      guard let owner else { return }
-      device.faultCapture()
-      endLocked(owner, restore: previous, reason: "backgroundGraceExpired")
+    let expiredOwner = stateLock.withLock { () -> Owner? in
+      guard !graceExpired else { return nil }
+      graceExpired = true
+      startupGeneration &+= 1
+      if observed != nil { faultLocked("backgroundGraceExpired") }
+      return observed
     }
+    guard let expiredOwner else { return }
+    lock.withLock {
+      guard owner == expiredOwner else { return }
+      endLocked(expiredOwner, restore: previous, reason: "backgroundGraceExpired")
+    }
+  }
+
+  func applicationDidBecomeActive() {
+    stateLock.withLock { graceExpired = false }
   }
 
   /// Caller holds `lock`. Closes the gate now and drops ownership. The audio session is

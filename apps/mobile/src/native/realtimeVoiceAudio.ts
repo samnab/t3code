@@ -21,12 +21,14 @@ export interface RealtimeVoiceAudioRevoked {
 }
 
 export interface RealtimeVoiceAudio {
+  /** Stamps the explicit Start before the OS permission prompt can suspend it. */
+  readonly beginStartup: () => number;
   /**
    * Resolves with the owner generation. Rejects `interrupted`
    * (`ERR_REALTIME_VOICE_INTERRUPTED`) when native code ended the owner; prepare again only on
    * a new user action.
    */
-  readonly prepare: (owner: string) => Promise<number>;
+  readonly prepare: (owner: string, startup: number) => Promise<number>;
   /** Returns an opaque epoch, or 0 when the gate could not open. */
   readonly openGate: (owner: string, leaseSeconds: number) => number;
   /** Extends an open epoch. Never reopens a closed or expired one. */

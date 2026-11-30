@@ -68,7 +68,7 @@ function AvailableThreadVoiceControl({
   }, []);
   let ownerError: string | null = null;
   try {
-    readVoiceOwner(environmentId, threadId);
+    readVoiceOwner(environmentId, threadId, resolve);
   } catch (error) {
     ownerError = error instanceof Error ? error.message : String(error);
   }

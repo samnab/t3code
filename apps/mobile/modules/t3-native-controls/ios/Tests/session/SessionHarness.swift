@@ -39,6 +39,13 @@ final class T3RealtimeVoiceAudioDevice {
   func faultCapture() { fault() }
   /// Models a running audio unit that only the ADM thread may stop.
   var leaseExpiryCount: UInt64 = 0
+  var leaseElapsed = false
+  func checkSendLease() {
+    guard leaseElapsed, openEpoch != 0 else { return }
+    leaseElapsed = false
+    leaseExpiryCount += 1
+    fault()
+  }
   var unitLive = false
   /// Blocks posted to the fake ADM thread; `runADM` runs them.
   var adm: [() -> Void] = []
@@ -64,6 +71,12 @@ final class T3RealtimeVoiceAudioDevice {
   }
   func renewLease(forEpoch epoch: UInt64, leaseSeconds: Double) -> Bool { captureArmed && epoch == openEpoch }
   func closeGate(forEpoch epoch: UInt64) -> Bool { openEpoch = 0; return true }
+}
+
+extension T3RealtimeVoiceSession {
+  func prepare(owner: String, module: AnyObject) throws -> Owner {
+    try prepare(owner: owner, module: module, startup: beginStartup())
+  }
 }
 
 final class FakeModule {}
@@ -441,8 +454,7 @@ func check(_ ok: Bool, _ what: String) {
       session.setRevokedListener(module: a) { expiredEvents.append(($0, $1)) }
       if reason == "leaseExpired" {
         _ = try session.openGate(owner: "expiry", module: a, leaseSeconds: 10)
-        device.leaseExpiryCount += 1
-        device.fault()
+        device.leaseElapsed = true
         faultWatches.drainLive()
       } else {
         // No send epoch: grace expiry must terminate muted calls too.
@@ -458,6 +470,24 @@ func check(_ ok: Bool, _ what: String) {
         expiredEvents.count == 1 && reported?.0 == reason && reported?.1 == expired,
         "\(reason): accurate terminal reason reported once")
     }
+
+    session.applicationDidBecomeActive()
+    let pendingStartup = try session.beginStartup()
+    session.backgroundGraceExpired()
+    check(
+      (try? session.prepare(owner: "pending-permission", module: a, startup: pendingStartup)) == nil
+        && !device.captureArmed,
+      "grace expiry without an owner rejects late prepare")
+    session.applicationDidBecomeActive()
+    let latePrepare = try? session.prepare(
+      owner: "pending-permission", module: a, startup: pendingStartup)
+    check(
+      latePrepare == nil,
+      "foregrounding does not revive a Start that expired during permission")
+    _ = try session.prepare(owner: "fresh-start", module: a)
+    check(device.captureArmed, "fresh Start can prepare after foregrounding")
+    _ = session.end(module: a)
+    settle()
 
     if failures == 0 { print("T3RealtimeVoiceSession harness: all checks passed") }
     exit(failures == 0 ? 0 : 1)

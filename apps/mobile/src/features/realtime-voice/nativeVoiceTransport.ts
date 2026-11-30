@@ -24,7 +24,7 @@ export type MobileVoiceTransportFactory = (
   events: TransportEvents & { prepared(generation: number): void },
 ) => MobileVoiceTransport;
 
-function describeRevocation(reason: string): string {
+export function describeRevocation(reason: string): string {
   switch (reason) {
     case "interruption":
       return m(

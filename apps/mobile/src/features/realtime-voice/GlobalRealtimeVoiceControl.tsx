@@ -50,7 +50,13 @@ export function GlobalRealtimeVoiceControl() {
       onDismiss={() => setDismissed(snapshot)}
     />
   );
-  return Platform.OS === "ios" ? <FullWindowOverlay>{control}</FullWindowOverlay> : control;
+  return Platform.OS === "ios" ? (
+    <FullWindowOverlay unstable_accessibilityContainerViewIsModal={false}>
+      {control}
+    </FullWindowOverlay>
+  ) : (
+    control
+  );
 }
 
 function RealtimeVoiceBanner(props: {
