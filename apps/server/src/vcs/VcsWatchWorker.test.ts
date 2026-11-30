@@ -24,43 +24,63 @@ type StartWorker = NonNullable<Parameters<typeof WatchWorker.make>[0]>;
 type WorkerHandlers = Parameters<StartWorker>[1];
 type Command = Parameters<ReturnType<StartWorker>["postMessage"]>[0];
 
-it.effect("a worker startup failure switches directory watches to the native backend", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const directory = yield* fs.makeTempDirectoryScoped();
-    const stat = yield* fs.stat(directory);
-    const event: FileSystem.WatchEvent = { _tag: "Update", path: "settings.json" };
-    let attempts = 0;
-    const worker = yield* WatchWorker.make(() => {
-      attempts += 1;
-      throw Object.assign(new Error("Failed to start watch worker"), {
-        code: "ERR_WORKER_INIT_FAILED",
-      });
-    }).pipe(
-      Effect.provideService(FileSystem.FileSystem, {
-        ...fs,
-        watch: (path, options) =>
-          Stream.sync(() => {
-            assert.equal(path, directory);
-            options?.onReady?.();
-            return event;
-          }),
-      }),
-    );
-    let ready = 0;
-    const watch = Option.getOrThrow(
-      worker.backend().register(directory, stat, { onReady: () => (ready += 1) }),
-    );
-    const first = yield* Stream.runHead(watch).pipe(
-      Effect.timeoutOption("1 millis"),
-      Effect.forkScoped({ startImmediately: true }),
-    );
-    yield* TestClock.adjust("1 millis");
-    assert.deepEqual(yield* Fiber.join(first), Option.some(Option.some(event)));
-    assert.deepEqual(yield* Stream.runHead(watch), Option.some(event));
-    assert.equal(ready, 2);
-    assert.equal(attempts, 1);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+it.effect.each(["constructor", "exit"] as const)(
+  "a worker startup %s switches directory watches to the native backend",
+  (failure) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const stat = yield* fs.stat(directory);
+      const event: FileSystem.WatchEvent = { _tag: "Update", path: "settings.json" };
+      const starts = yield* Queue.unbounded<WorkerHandlers>();
+      let attempts = 0;
+      const worker = yield* WatchWorker.make((_, handlers) => {
+        attempts += 1;
+        if (failure === "constructor") {
+          throw Object.assign(new Error("Failed to start watch worker"), {
+            code: "ERR_WORKER_INIT_FAILED",
+          });
+        }
+        Queue.offerUnsafe(starts, handlers);
+        return {
+          ref() {},
+          unref() {},
+          postMessage(command) {
+            if (command.type === "shutdown") handlers.onExit(0);
+          },
+        };
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          watch: (path, options) =>
+            Stream.sync(() => {
+              assert.equal(path, directory);
+              options?.onReady?.();
+              return event;
+            }),
+        }),
+      );
+      let ready = 0;
+      const watch = Option.getOrThrow(
+        worker.backend().register(directory, stat, { onReady: () => (ready += 1) }),
+      );
+      const first = yield* Stream.runHead(watch).pipe(
+        Effect.timeoutOption("4 seconds"),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      if (failure === "exit") {
+        const firstStart = yield* Queue.take(starts);
+        firstStart.onExit(1);
+        yield* TestClock.adjust("1 second");
+        const secondStart = yield* Queue.take(starts);
+        secondStart.onExit(1);
+      }
+      yield* TestClock.adjust("4 seconds");
+      assert.deepEqual(yield* Fiber.join(first), Option.some(Option.some(event)));
+      assert.deepEqual(yield* Stream.runHead(watch), Option.some(event));
+      assert.equal(ready, 2);
+      assert.equal(attempts, failure === "constructor" ? 1 : 2);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("the directory backend reports non-Git file replacements", () =>
@@ -71,11 +91,11 @@ it.effect("the directory backend reports non-Git file replacements", () =>
     const filename = "settings.json";
     const target = path.join(directory, filename);
     const commands = yield* Queue.unbounded<Command>();
-    const port = yield* Deferred.make<WorkerHandlers>();
+    const starts = yield* Queue.unbounded<WorkerHandlers>();
     const statStarted = yield* Deferred.make<void>();
     const finishStat = yield* Deferred.make<void>();
     const worker = yield* WatchWorker.make((_, handlers) => {
-      Deferred.doneUnsafe(port, Effect.succeed(handlers));
+      Queue.offerUnsafe(starts, handlers);
       return {
         ref() {},
         unref() {},
@@ -103,7 +123,7 @@ it.effect("the directory backend reports non-Git file replacements", () =>
       Stream.runForEach((event) => Queue.offer(events, event)),
       Effect.forkScoped,
     );
-    const handlers = yield* Deferred.await(port);
+    const handlers = yield* Queue.take(starts);
     const open = yield* Queue.take(commands);
     assert(open.type === "open");
     assert.equal(open.path, directory);
@@ -122,6 +142,20 @@ it.effect("the directory backend reports non-Git file replacements", () =>
     yield* fs.remove(target);
     handlers.onMessage({ type: "event", id: open.id, event: "rename", filename });
     assert.deepEqual(yield* Queue.take(events), { _tag: "Remove", path: filename });
+
+    handlers.onExit(1);
+    yield* TestClock.adjust("1 second");
+    const reopened = yield* Queue.take(commands);
+    assert(reopened.type === "open");
+    const replacement = yield* Queue.take(starts);
+    replacement.onMessage({ type: "opened", id: reopened.id });
+    const update = yield* Queue.take(events).pipe(
+      Effect.timeoutOption("1 millis"),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* TestClock.adjust("1 millis");
+    assert.deepEqual(yield* Fiber.join(update), Option.some({ _tag: "Update", path: directory }));
+    assert.equal(yield* Queue.size(events), 0);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

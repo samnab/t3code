@@ -1217,16 +1217,25 @@ export const make = Effect.gen(function* () {
     const withReftableBackend = withWatchBackend(
       watchWorker?.backend("reftable", { onOverflow: queueRecovery }),
     );
-    const readyDirs = new Set<string>();
+    let readyDirs = new Set<string>();
+    const endedReftableDirs = new Set<string>();
+    let usingNativeWatches = watchWorker?.usingNativeWatches() ?? true;
+    let headWasReady = false;
+    let recoverAfterNative = false;
     const markReady = (dir: string) => {
+      if (!usingNativeWatches && watchWorker?.usingNativeWatches()) {
+        usingNativeWatches = true;
+        recoverAfterNative = headWasReady;
+        // Wait for the native replacements. Ended reftable streams will not open again.
+        readyDirs = new Set(endedReftableDirs);
+      }
+      if (dir === headDirectory) headWasReady = true;
       readyDirs.add(dir);
-      if (
-        readyDirs.size === 1 + reftableDirs.length &&
-        Deferred.doneUnsafe(ready, Effect.void) &&
-        readiness.timedOut &&
-        gaps
-      ) {
-        Queue.offerUnsafe(gaps, undefined);
+      if (readyDirs.size !== 1 + reftableDirs.length) return;
+      const firstReady = Deferred.doneUnsafe(ready, Effect.void);
+      if (recoverAfterNative || (firstReady && readiness.timedOut)) {
+        recoverAfterNative = false;
+        queueRecovery();
       }
     };
     const watchReftable = (dir: string) =>
@@ -1254,7 +1263,12 @@ export const make = Effect.gen(function* () {
                 ),
               ),
         ),
-        Stream.ensuring(Effect.sync(() => markReady(dir))),
+        Stream.ensuring(
+          Effect.sync(() => {
+            endedReftableDirs.add(dir);
+            markReady(dir);
+          }),
+        ),
       );
     const invalidateHeadConfirmation = Effect.sync(() => {
       branchConfirmedUnder.delete(cwd);
@@ -1316,7 +1330,7 @@ export const make = Effect.gen(function* () {
     yield* watched.pipe(
       Effect.tap(() => (gaps && headDirectoryRemoved ? recover : Effect.void)),
       Effect.tapError(() =>
-        watchWorker && (readyDirs.has(headDirectory) || readiness.timedOut) ? recover : Effect.void,
+        watchWorker && (headWasReady || readiness.timedOut) ? recover : Effect.void,
       ),
     );
   });

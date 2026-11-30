@@ -612,6 +612,7 @@ const make = Effect.gen(function* () {
     const debouncedKeybindingsEvents = fs.watch(keybindingsConfigDir).pipe(
       Stream.filter((event) => {
         return (
+          (event._tag === "Update" && event.path === keybindingsConfigDir) ||
           event.path === keybindingsConfigFile ||
           event.path === keybindingsConfigPath ||
           path.resolve(keybindingsConfigDir, event.path) === keybindingsConfigPathResolved

@@ -1356,6 +1356,7 @@ const make = Effect.gen(function* () {
     return fs.watch(directory, { onReady: markReady }).pipe(
       Stream.filter(
         (event) =>
+          (event._tag === "Update" && event.path === directory) ||
           event.path === fileName ||
           event.path === filePath ||
           pathService.resolve(directory, event.path) === resolvedFilePath,

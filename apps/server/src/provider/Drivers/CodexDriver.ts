@@ -423,7 +423,11 @@ export const CodexDriver: ProviderDriver<
     // `codex login` and `codex logout` rewrite auth.json outside T3.
     if (effectiveConfig.enabled) {
       yield* fileSystem.watch(accountKey).pipe(
-        Stream.filter((event) => pathService.basename(event.path) === "auth.json"),
+        Stream.filter(
+          (event) =>
+            (event._tag === "Update" && event.path === accountKey) ||
+            pathService.basename(event.path) === "auth.json",
+        ),
         Stream.debounce(Duration.millis(250)),
         Stream.runForEach(() =>
           codexHelper.invalidateAll.pipe(

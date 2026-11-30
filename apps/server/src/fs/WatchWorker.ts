@@ -15,6 +15,7 @@ import * as Stream from "effect/Stream";
 
 export const WATCH_READY_TIMEOUT = Duration.seconds(2);
 const WATCH_EVENT_CAPACITY = 16;
+const STARTUP_FAILURE_LIMIT = 2;
 const nativeBackend: FileSystem.WatchBackend["Service"] = { register: () => Option.none() };
 type WatchKind = "head" | "reftable";
 type WatchFilter =
@@ -159,6 +160,7 @@ export class WatchWorker extends Context.Service<
       fallback: () => Stream.Stream<void, PlatformError.PlatformError>,
     ) => Stream.Stream<void, PlatformError.PlatformError>;
     readonly watchEpoch: () => number | undefined;
+    readonly usingNativeWatches: () => boolean;
   }
 >()("t3/fs/WatchWorker") {}
 
@@ -182,6 +184,7 @@ export const make = Effect.fn("WatchWorker.make")(function* (
   let epoch = 0;
   let nextWorkerId = 0;
   let nextRegistrationId = 0;
+  let startupFailures = 0;
   let retryMs = 1_000;
 
   function invalidateWatches(afterOpens = false) {
@@ -219,49 +222,65 @@ export const make = Effect.fn("WatchWorker.make")(function* (
     );
   }
 
+  function fallBackToNative(workerGeneration: number) {
+    useNative = true;
+    invalidateWatches();
+    runFork(
+      Effect.logWarning("File watch worker could not start. Using native watches", {
+        workerGeneration,
+      }),
+    );
+    for (const registration of registrations.values()) {
+      Deferred.doneUnsafe(registration.finished, Effect.void);
+    }
+    registrations.clear();
+    pendingOpens.clear();
+    pendingCloses.clear();
+  }
+
   function start() {
     const id = ++nextWorkerId;
     const exited = Deferred.makeUnsafe<void>();
+    let responded = false;
     try {
       const port = startWorker(workerSource, {
         onMessage: (message) => {
-          if (!stopping && worker?.id === id) onMessage(message);
+          if (stopping || worker?.id !== id) return;
+          responded = true;
+          startupFailures = 0;
+          onMessage(message);
         },
         onError: () => {
           if (stopping || worker?.id !== id) return;
           invalidateWatches(true);
-          runFork(Effect.logWarning("File watch worker failed", { workerGeneration: id }));
+          if (responded) {
+            runFork(Effect.logWarning("File watch worker failed", { workerGeneration: id }));
+          }
         },
         onExit: (code) => {
           Deferred.doneUnsafe(exited, Effect.void);
           if (stopping || worker?.id !== id) return;
           worker = undefined;
           clearOperation();
+          if (!responded && ++startupFailures >= STARTUP_FAILURE_LIMIT) {
+            fallBackToNative(id);
+            return;
+          }
           invalidateWatches(true);
           pendingCloses.clear();
           for (const [id, registration] of registrations) {
             registration.opened = false;
             pendingOpens.add(id);
           }
-          runFork(Effect.logWarning("File watch worker exited", { code, workerGeneration: id }));
+          if (responded) {
+            runFork(Effect.logWarning("File watch worker exited", { code, workerGeneration: id }));
+          }
           scheduleRetry();
         },
       });
       worker = { id, port, exited };
     } catch {
-      useNative = true;
-      invalidateWatches();
-      runFork(
-        Effect.logWarning("File watch worker could not start. Using native watches", {
-          workerGeneration: id,
-        }),
-      );
-      for (const registration of registrations.values()) {
-        Deferred.doneUnsafe(registration.finished, Effect.void);
-      }
-      registrations.clear();
-      pendingOpens.clear();
-      pendingCloses.clear();
+      fallBackToNative(id);
     }
   }
 
@@ -433,16 +452,14 @@ export const make = Effect.fn("WatchWorker.make")(function* (
   });
 
   const withNativeFallback =
-    <A>(fallback: (recover: boolean) => Stream.Stream<A, PlatformError.PlatformError>) =>
+    <A>(fallback: () => Stream.Stream<A, PlatformError.PlatformError>) =>
     (events: Stream.Stream<A, PlatformError.PlatformError>) =>
       Stream.suspend(() =>
         useNative && !stopping
-          ? fallback(false)
+          ? fallback()
           : Stream.concat(
               events,
-              Stream.suspend(() =>
-                useNative && !stopping ? fallback(recoverAfterOpens) : Stream.empty,
-              ),
+              Stream.suspend(() => (useNative && !stopping ? fallback() : Stream.empty)),
             ),
       );
 
@@ -458,13 +475,20 @@ export const make = Effect.fn("WatchWorker.make")(function* (
     request: Omit<Open, "type" | "id">,
     onReady: Registration["onReady"],
     handle: (offer: (event: A) => void, message: WatchEvent) => void,
+    reopenEvent: A,
     buffer?: { readonly bufferSize: number; readonly strategy: "sliding" },
   ) =>
     Stream.callback<A, PlatformError.PlatformError>((queue) => {
       const offer = (event: A) => {
         Queue.offerUnsafe(queue, event);
       };
-      return openWatch(request, onReady, (message) => handle(offer, message)).pipe(
+      let opened = false;
+      const markReady = () => {
+        onReady?.();
+        if (opened) offer(reopenEvent);
+        opened = true;
+      };
+      return openWatch(request, markReady, (message) => handle(offer, message)).pipe(
         Effect.flatMap(Deferred.await),
         Effect.andThen(Queue.end(queue)),
       );
@@ -476,6 +500,7 @@ export const make = Effect.fn("WatchWorker.make")(function* (
         { path: directory, recursive: false, filter: { kind: "entry", name } },
         onReady,
         (offer) => offer(undefined),
+        undefined,
         { bufferSize: 1, strategy: "sliding" },
       ).pipe(withNativeFallback(fallback)),
     backend: (kind, callbacks = {}) => ({
@@ -485,15 +510,9 @@ export const make = Effect.fn("WatchWorker.make")(function* (
         if (!kind && stat.type !== "Directory") return Option.none();
         const directory = stat.type === "Directory" ? target : path.dirname(target);
         const recursive = options?.recursive ?? false;
-        const fallback = (recover: boolean) =>
+        const fallback = () =>
           fs
-            .watch(target, {
-              ...options,
-              onReady: () => {
-                options?.onReady?.();
-                if (recover) callbacks.onRecovery?.();
-              },
-            })
+            .watch(target, options)
             .pipe(Stream.provideService(FileSystem.WatchBackend, nativeBackend));
         if (!kind) {
           return Option.some(
@@ -508,6 +527,7 @@ export const make = Effect.fn("WatchWorker.make")(function* (
                   runFork(classifyRename(directory, filename).pipe(Effect.map(offer)));
                 }
               },
+              { _tag: "Update", path: target },
             ).pipe(withNativeFallback(fallback)),
           );
         }
@@ -603,6 +623,7 @@ export const make = Effect.fn("WatchWorker.make")(function* (
       },
     }),
     watchEpoch: () => ((healthy || useNative) && !stopping ? epoch : undefined),
+    usingNativeWatches: () => useNative,
   });
 });
 
