@@ -94,6 +94,7 @@ it.effect("the directory backend reports non-Git file replacements", () =>
     const starts = yield* Queue.unbounded<WorkerHandlers>();
     const statStarted = yield* Deferred.make<void>();
     const finishStat = yield* Deferred.make<void>();
+    const nativeReady = yield* Queue.unbounded<() => void>();
     const worker = yield* WatchWorker.make((_, handlers) => {
       Queue.offerUnsafe(starts, handlers);
       return {
@@ -107,6 +108,10 @@ it.effect("the directory backend reports non-Git file replacements", () =>
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, {
         ...fs,
+        watch: (_, options) =>
+          Stream.unwrap(
+            Queue.offer(nativeReady, () => options?.onReady?.()).pipe(Effect.as(Stream.never)),
+          ),
         stat: (file) =>
           file === target
             ? Deferred.succeed(statStarted, undefined).pipe(
@@ -155,6 +160,25 @@ it.effect("the directory backend reports non-Git file replacements", () =>
     );
     yield* TestClock.adjust("1 millis");
     assert.deepEqual(yield* Fiber.join(update), Option.some({ _tag: "Update", path: directory }));
+    assert.equal(yield* Queue.size(events), 0);
+
+    replacement.onExit(1);
+    yield* TestClock.adjust("1 second");
+    (yield* Queue.take(starts)).onExit(1);
+    yield* TestClock.adjust("2 seconds");
+    (yield* Queue.take(starts)).onExit(1);
+    const markNativeReady = yield* Queue.take(nativeReady);
+    assert.equal(yield* Queue.size(events), 0);
+    markNativeReady();
+    const nativeUpdate = yield* Queue.take(events).pipe(
+      Effect.timeoutOption("1 millis"),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* TestClock.adjust("1 millis");
+    assert.deepEqual(
+      yield* Fiber.join(nativeUpdate),
+      Option.some({ _tag: "Update", path: directory }),
+    );
     assert.equal(yield* Queue.size(events), 0);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -402,6 +426,100 @@ it.effect("VCS subscriptions release and recover across a stalled watch worker",
     yield* TestClock.adjust("1 millis");
     yield* Fiber.join(shutdown);
     fourth.onExit(0);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("VCS recovery waits for native HEAD and reftable watches", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const repo = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+    const head = path.join(repo, ".git");
+    const reftable = path.join(head, "reftable");
+    const commonReftable = path.join(repo, "common", "reftable");
+    const dirs = [head, reftable, commonReftable];
+    for (const directory of dirs) {
+      yield* fs.makeDirectory(directory, { recursive: true });
+    }
+    yield* fs.writeFileString(path.join(head, "commondir"), "../common");
+
+    const starts = yield* Queue.unbounded<WorkerHandlers>();
+    const commands = yield* Queue.unbounded<Command>();
+    const nativeWatches = yield* Queue.unbounded<readonly [string, () => void]>();
+    const worker = yield* WatchWorker.make((_, handlers) => {
+      Queue.offerUnsafe(starts, handlers);
+      return {
+        ref() {},
+        unref() {},
+        postMessage(command) {
+          Queue.offerUnsafe(commands, command);
+          if (command.type === "shutdown") handlers.onExit(0);
+        },
+      };
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        watch: (directory, options) =>
+          Stream.unwrap(
+            Queue.offer(nativeWatches, [directory, () => options?.onReady?.()]).pipe(
+              Effect.as(Stream.never),
+            ),
+          ),
+      }),
+    );
+    let refName = "main";
+    const broadcaster = yield* VcsStatusBroadcaster.make.pipe(
+      Effect.provideService(WatchWorker.WatchWorker, worker),
+      Effect.provide(
+        Layer.merge(
+          Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
+          Layer.mock(GitWorkflowService.GitWorkflowService)({
+            headPath: () => Effect.succeed(path.join(head, "HEAD")),
+            currentBranch: () => Effect.sync(() => refName),
+            invalidateLocalStatus: () => Effect.void,
+          }),
+        ),
+      ),
+    );
+    const branches = yield* Queue.unbounded<string | null>();
+    yield* broadcaster.streamBranchStatus({ cwd: repo }).pipe(
+      Stream.runForEach((branch) => Queue.offer(branches, branch.refName)),
+      Effect.forkScoped,
+    );
+
+    const first = yield* Queue.take(starts);
+    for (const _ of dirs) {
+      const command = yield* Queue.take(commands);
+      assert(command.type === "open");
+      first.onMessage({ type: "opened", id: command.id });
+    }
+    assert.equal(yield* Queue.take(branches), "main");
+
+    refName = "edited-during-gap";
+    first.onExit(1);
+    yield* TestClock.adjust("1 second");
+    (yield* Queue.take(starts)).onExit(1);
+    yield* TestClock.adjust("2 seconds");
+    (yield* Queue.take(starts)).onExit(1);
+    const nativeReady = new Map(yield* Queue.takeN(nativeWatches, dirs.length));
+    assert.equal(nativeReady.size, dirs.length);
+
+    for (const directory of [head, reftable]) {
+      const ready = nativeReady.get(directory);
+      assert(ready);
+      ready();
+      yield* TestClock.adjust("1 millis");
+      assert.equal(yield* Queue.size(branches), 0);
+    }
+    const lastReady = nativeReady.get(commonReftable);
+    assert(lastReady);
+    lastReady();
+    const update = yield* Queue.take(branches).pipe(
+      Effect.timeoutOption("1 millis"),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* TestClock.adjust("1 millis");
+    assert.deepEqual(yield* Fiber.join(update), Option.some("edited-during-gap"));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

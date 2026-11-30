@@ -222,12 +222,14 @@ export const make = Effect.fn("WatchWorker.make")(function* (
     );
   }
 
-  function fallBackToNative(workerGeneration: number) {
+  function fallBackToNative(workerGeneration: number, code: number | undefined, error: unknown) {
     useNative = true;
     invalidateWatches();
     runFork(
       Effect.logWarning("File watch worker could not start. Using native watches", {
         workerGeneration,
+        code,
+        error,
       }),
     );
     for (const registration of registrations.values()) {
@@ -242,6 +244,7 @@ export const make = Effect.fn("WatchWorker.make")(function* (
     const id = ++nextWorkerId;
     const exited = Deferred.makeUnsafe<void>();
     let responded = false;
+    let lastError: Error | undefined;
     try {
       const port = startWorker(workerSource, {
         onMessage: (message) => {
@@ -250,11 +253,12 @@ export const make = Effect.fn("WatchWorker.make")(function* (
           startupFailures = 0;
           onMessage(message);
         },
-        onError: () => {
+        onError: (error) => {
           if (stopping || worker?.id !== id) return;
+          lastError = error;
           invalidateWatches(true);
           if (responded) {
-            runFork(Effect.logWarning("File watch worker failed", { workerGeneration: id }));
+            runFork(Effect.logWarning("File watch worker failed", { workerGeneration: id, error }));
           }
         },
         onExit: (code) => {
@@ -263,7 +267,7 @@ export const make = Effect.fn("WatchWorker.make")(function* (
           worker = undefined;
           clearOperation();
           if (!responded && ++startupFailures >= STARTUP_FAILURE_LIMIT) {
-            fallBackToNative(id);
+            fallBackToNative(id, code, lastError);
             return;
           }
           invalidateWatches(true);
@@ -275,12 +279,21 @@ export const make = Effect.fn("WatchWorker.make")(function* (
           if (responded) {
             runFork(Effect.logWarning("File watch worker exited", { code, workerGeneration: id }));
           }
+          if (!responded) {
+            runFork(
+              Effect.logDebug("File watch worker exited during startup. Retrying", {
+                workerGeneration: id,
+                code,
+                error: lastError,
+              }),
+            );
+          }
           scheduleRetry();
         },
       });
       worker = { id, port, exited };
-    } catch {
-      fallBackToNative(id);
+    } catch (error) {
+      fallBackToNative(id, undefined, error);
     }
   }
 
@@ -477,6 +490,7 @@ export const make = Effect.fn("WatchWorker.make")(function* (
     handle: (offer: (event: A) => void, message: WatchEvent) => void,
     reopenEvent: A,
     buffer?: { readonly bufferSize: number; readonly strategy: "sliding" },
+    fallback?: (onReady: () => void) => Stream.Stream<A, PlatformError.PlatformError>,
   ) =>
     Stream.callback<A, PlatformError.PlatformError>((queue) => {
       const offer = (event: A) => {
@@ -490,6 +504,13 @@ export const make = Effect.fn("WatchWorker.make")(function* (
       };
       return openWatch(request, markReady, (message) => handle(offer, message)).pipe(
         Effect.flatMap(Deferred.await),
+        Effect.andThen(
+          Effect.suspend(() =>
+            fallback && useNative && !stopping
+              ? Stream.runForEach(fallback(markReady), (event) => Queue.offer(queue, event))
+              : Effect.void,
+          ),
+        ),
         Effect.andThen(Queue.end(queue)),
       );
     }, buffer);
@@ -510,9 +531,9 @@ export const make = Effect.fn("WatchWorker.make")(function* (
         if (!kind && stat.type !== "Directory") return Option.none();
         const directory = stat.type === "Directory" ? target : path.dirname(target);
         const recursive = options?.recursive ?? false;
-        const fallback = () =>
+        const fallback = (onReady = options?.onReady) =>
           fs
-            .watch(target, options)
+            .watch(target, { ...options, onReady })
             .pipe(Stream.provideService(FileSystem.WatchBackend, nativeBackend));
         if (!kind) {
           return Option.some(
@@ -528,7 +549,9 @@ export const make = Effect.fn("WatchWorker.make")(function* (
                 }
               },
               { _tag: "Update", path: target },
-            ).pipe(withNativeFallback(fallback)),
+              undefined,
+              fallback,
+            ),
           );
         }
         const directoryName = stat.type === "Directory" ? path.basename(target) : undefined;
