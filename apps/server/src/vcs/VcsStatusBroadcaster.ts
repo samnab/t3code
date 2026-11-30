@@ -36,12 +36,12 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as WatchWorker from "../fs/WatchWorker.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
-import * as VcsWatchWorker from "./VcsWatchWorker.ts";
 
 const VCS_STATUS_REFRESH_FAILURE_BASE_DELAY = Duration.seconds(30);
 const VCS_STATUS_REFRESH_FAILURE_MAX_DELAY = Duration.minutes(15);
@@ -273,9 +273,7 @@ export const make = Effect.gen(function* () {
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const watchWorker = Option.getOrUndefined(
-    yield* Effect.serviceOption(VcsWatchWorker.VcsWatchWorker),
-  );
+  const watchWorker = Option.getOrUndefined(yield* Effect.serviceOption(WatchWorker.WatchWorker));
   const changesPubSub = yield* Effect.acquireRelease(
     PubSub.unbounded<VcsStatusChange>(),
     (pubsub) => PubSub.shutdown(pubsub),
@@ -1397,9 +1395,7 @@ export const make = Effect.gen(function* () {
       yield* ready;
       return true;
     }
-    if (
-      Option.isSome(yield* ready.pipe(Effect.timeoutOption(VcsWatchWorker.WATCH_READY_TIMEOUT)))
-    ) {
+    if (Option.isSome(yield* ready.pipe(Effect.timeoutOption(WatchWorker.WATCH_READY_TIMEOUT)))) {
       return watchWorker.watchEpoch() !== undefined;
     }
     readiness.timedOut = true;

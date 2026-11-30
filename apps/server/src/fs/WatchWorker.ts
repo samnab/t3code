@@ -1,4 +1,3 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Native Git watches need their own event loop.
 import * as NodeWorkerThreads from "node:worker_threads";
 
 import * as Context from "effect/Context";
@@ -17,14 +16,16 @@ import * as Stream from "effect/Stream";
 export const WATCH_READY_TIMEOUT = Duration.seconds(2);
 const WATCH_EVENT_CAPACITY = 16;
 type WatchKind = "head" | "reftable";
+type WatchFilter =
+  | { readonly kind: WatchKind; readonly directoryName: string | undefined }
+  | { readonly kind: "entry"; readonly name: string };
 
 type Open = {
   readonly type: "open";
   readonly id: number;
   readonly path: string;
   readonly recursive: boolean;
-  readonly kind: WatchKind;
-  readonly directoryName: string | undefined;
+  readonly filter: WatchFilter | undefined;
 };
 type Close = { readonly type: "close"; readonly id: number };
 type Operation = Open | Close;
@@ -64,14 +65,26 @@ parentPort.on("message", (message) => {
     case "open": {
       let watcher;
       try {
+        const { filter } = message;
         watcher = watch(message.path, { recursive: message.recursive }, (event, filename) => {
-          if (!filename || !watches.has(id)) return;
+          if (!watches.has(id)) return;
+          if (filter?.kind === "entry") {
+            if (filename === filter.name || filename === null) {
+              send({ type: "event", id, event, filename: filter.name });
+            }
+            return;
+          }
+          if (!filename) return;
+          if (!filter) {
+            send({ type: "event", id, event, filename });
+            return;
+          }
           const name = basename(filename);
-          const relevant = message.kind === "reftable"
+          const relevant = filter.kind === "reftable"
             ? name === "tables.list"
             : name === "HEAD" || name === "index" || (event === "rename" && name === "HEAD.lock");
-          const selfRename = event === "rename" && message.directoryName !== undefined &&
-            (filename === message.directoryName || filename === message.path || filename === ".");
+          const selfRename = event === "rename" && filter.directoryName !== undefined &&
+            (filename === filter.directoryName || filename === message.path || filename === ".");
           if (relevant || selfRename) send({ type: "event", id, event, filename });
         });
       } catch (error) {
@@ -133,18 +146,23 @@ interface Registration {
   opened: boolean;
 }
 
-export class VcsWatchWorker extends Context.Service<
-  VcsWatchWorker,
+export class WatchWorker extends Context.Service<
+  WatchWorker,
   {
     readonly backend: (
-      kind: WatchKind,
+      kind?: WatchKind,
       callbacks?: { readonly onRecovery?: () => void; readonly onOverflow?: () => void },
     ) => FileSystem.WatchBackend["Service"];
+    readonly watchEntry: (
+      directory: string,
+      name: string,
+      onReady: () => void,
+    ) => Stream.Stream<void, PlatformError.PlatformError>;
     readonly watchEpoch: () => number | undefined;
   }
->()("t3/vcs/VcsWatchWorker") {}
+>()("t3/fs/WatchWorker") {}
 
-export const make = Effect.fn("VcsWatchWorker.make")(function* (
+export const make = Effect.fn("WatchWorker.make")(function* (
   startWorker: (source: string, handlers: WorkerHandlers) => WorkerPort = startNodeWorker,
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -211,7 +229,7 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
         onError: () => {
           if (stopping || worker?.id !== id) return;
           invalidateWatches(true);
-          runFork(Effect.logWarning("VCS watch worker failed", { workerGeneration: id }));
+          runFork(Effect.logWarning("File watch worker failed", { workerGeneration: id }));
         },
         onExit: (code) => {
           Deferred.doneUnsafe(exited, Effect.void);
@@ -224,14 +242,14 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
             registration.opened = false;
             pendingOpens.add(id);
           }
-          runFork(Effect.logWarning("VCS watch worker exited", { code, workerGeneration: id }));
+          runFork(Effect.logWarning("File watch worker exited", { code, workerGeneration: id }));
           scheduleRetry();
         },
       });
       worker = { id, port, exited };
     } catch {
       invalidateWatches(true);
-      runFork(Effect.logWarning("VCS watch worker could not start", { workerGeneration: id }));
+      runFork(Effect.logWarning("File watch worker could not start", { workerGeneration: id }));
       scheduleRetry();
     }
   }
@@ -273,7 +291,7 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
           Effect.suspend(() => {
             if (active !== operation || worker?.id !== generation || stopping) return Effect.void;
             invalidateWatches(operation.type === "open");
-            return Effect.logWarning("VCS watch worker operation is slow", {
+            return Effect.logWarning("File watch worker operation is slow", {
               operation: operation.type,
               workerGeneration: generation,
             });
@@ -381,11 +399,69 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
     }),
   );
 
-  return VcsWatchWorker.of({
+  const openWatch = Effect.fnUntraced(function* (
+    request: Omit<Open, "type" | "id">,
+    onReady: Registration["onReady"],
+    accepts: Registration["accepts"],
+    onRecovery?: Registration["onRecovery"],
+  ) {
+    const events = yield* request.filter?.kind === "entry"
+      ? Queue.sliding<WatchEvent | "overflow">(1)
+      : request.filter
+        ? Queue.dropping<WatchEvent | "overflow">(WATCH_EVENT_CAPACITY)
+        : Queue.unbounded<WatchEvent | "overflow">();
+    const finished = yield* Deferred.make<void, PlatformError.PlatformError>();
+    const id = ++nextRegistrationId;
+    const registration: Registration = {
+      request: { ...request, type: "open", id },
+      events,
+      finished,
+      accepts,
+      onReady,
+      onRecovery,
+      discard: Deferred.makeUnsafe(),
+      opened: false,
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        if (stopping) {
+          Deferred.doneUnsafe(finished, Effect.void);
+          return;
+        }
+        registrations.set(id, registration);
+        pendingOpens.add(id);
+        dispatch();
+      }),
+      () => Effect.sync(() => release(id)),
+    );
+    return registration;
+  });
+
+  const readEvents = (registration: Registration) =>
+    Stream.fromEffectRepeat(Queue.take(registration.events));
+
+  return WatchWorker.of({
+    watchEntry: (directory, name, onReady) =>
+      openWatch(
+        { path: directory, recursive: false, filter: { kind: "entry", name } },
+        onReady,
+        () => true,
+      ).pipe(
+        Effect.map((registration) =>
+          readEvents(registration).pipe(
+            Stream.as(undefined),
+            Stream.interruptWhen(Deferred.await(registration.finished)),
+          ),
+        ),
+        Stream.unwrap,
+      ),
     backend: (kind, callbacks = {}) => ({
       register: (target, stat, options) => {
+        // The server's default backend covers directory watches. File watches such as Git trace
+        // streams still use the Node backend.
+        if (!kind && stat.type !== "Directory") return Option.none();
         const directory = stat.type === "Directory" ? target : path.dirname(target);
-        const directoryName = stat.type === "Directory" ? path.basename(target) : undefined;
+        const directoryName = kind && stat.type === "Directory" ? path.basename(target) : undefined;
         const isWatchedDirectory = (filename: string) =>
           directoryName !== undefined &&
           (filename === directoryName || filename === target || filename === ".");
@@ -398,41 +474,20 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
         return Option.some(
           Stream.unwrap(
             Effect.gen(function* () {
-              const events = yield* Queue.dropping<WatchEvent | "overflow">(WATCH_EVENT_CAPACITY);
-              const finished = yield* Deferred.make<void, PlatformError.PlatformError>();
-              const registration: Registration = {
-                request: {
-                  type: "open",
-                  id: ++nextRegistrationId,
+              const registration = yield* openWatch(
+                {
                   path: target,
                   recursive: options?.recursive ?? false,
-                  kind,
-                  directoryName,
+                  filter: kind ? { kind, directoryName } : undefined,
                 },
-                events,
-                finished,
-                accepts: (message) =>
+                options?.onReady,
+                (message) =>
+                  !kind ||
                   isRelevant(message) ||
                   (message.event === "rename" && isWatchedDirectory(message.filename)),
-                onReady: options?.onReady,
-                onRecovery: callbacks.onRecovery,
-                discard: Deferred.makeUnsafe(),
-                opened: false,
-              };
-              const id = registration.request.id;
-              yield* Effect.acquireRelease(
-                Effect.sync(() => {
-                  if (stopping) {
-                    Deferred.doneUnsafe(finished, Effect.void);
-                    return;
-                  }
-                  registrations.set(id, registration);
-                  pendingOpens.add(id);
-                  dispatch();
-                }),
-                () => Effect.sync(() => release(id)),
+                callbacks.onRecovery,
               );
-              return Stream.fromEffectRepeat(Queue.take(events)).pipe(
+              return readEvents(registration).pipe(
                 Stream.mapEffect(
                   (
                     message,
@@ -485,14 +540,16 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
                           }),
                         )
                       : classify();
-                    return Effect.raceFirst(
-                      rename,
-                      Deferred.await(registration.discard).pipe(Effect.as(undefined)),
-                    );
+                    return kind
+                      ? Effect.raceFirst(
+                          rename,
+                          Deferred.await(registration.discard).pipe(Effect.as(undefined)),
+                        )
+                      : rename;
                   },
                 ),
                 Stream.filter((event) => event !== undefined),
-                Stream.interruptWhen(Deferred.await(finished)),
+                Stream.interruptWhen(Deferred.await(registration.finished)),
               );
             }),
           ),
@@ -503,4 +560,4 @@ export const make = Effect.fn("VcsWatchWorker.make")(function* (
   });
 });
 
-export const layer = Layer.effect(VcsWatchWorker, make());
+export const layer = Layer.effect(WatchWorker, make());

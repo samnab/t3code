@@ -16,13 +16,58 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as WatchWorker from "../fs/WatchWorker.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as VcsStatusBroadcaster from "./VcsStatusBroadcaster.ts";
-import * as VcsWatchWorker from "./VcsWatchWorker.ts";
 
-type StartWorker = NonNullable<Parameters<typeof VcsWatchWorker.make>[0]>;
+type StartWorker = NonNullable<Parameters<typeof WatchWorker.make>[0]>;
 type WorkerHandlers = Parameters<StartWorker>[1];
 type Command = Parameters<ReturnType<StartWorker>["postMessage"]>[0];
+
+it.effect("the directory backend reports non-Git file replacements", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped();
+    const filename = "settings.json";
+    const target = path.join(directory, filename);
+    const commands = yield* Queue.unbounded<Command>();
+    const port = yield* Deferred.make<WorkerHandlers>();
+    const worker = yield* WatchWorker.make((_, handlers) => {
+      Deferred.doneUnsafe(port, Effect.succeed(handlers));
+      return {
+        ref() {},
+        unref() {},
+        postMessage(command) {
+          Queue.offerUnsafe(commands, command);
+          if (command.type === "shutdown") handlers.onExit(0);
+        },
+      };
+    });
+    const ready = yield* Deferred.make<void>();
+    const events = yield* Queue.unbounded<FileSystem.WatchEvent>();
+    yield* fs.watch(directory, { onReady: () => Deferred.doneUnsafe(ready, Effect.void) }).pipe(
+      Stream.provideService(FileSystem.WatchBackend, worker.backend()),
+      Stream.runForEach((event) => Queue.offer(events, event)),
+      Effect.forkScoped,
+    );
+    const handlers = yield* Deferred.await(port);
+    const open = yield* Queue.take(commands);
+    assert(open.type === "open");
+    assert.equal(open.path, directory);
+    assert.isUndefined(open.filter);
+    handlers.onMessage({ type: "opened", id: open.id });
+    yield* Deferred.await(ready);
+
+    yield* fs.writeFileString(target, "{}");
+    handlers.onMessage({ type: "event", id: open.id, event: "rename", filename });
+    assert.deepEqual(yield* Queue.take(events), { _tag: "Create", path: filename });
+
+    yield* fs.remove(target);
+    handlers.onMessage({ type: "event", id: open.id, event: "rename", filename });
+    assert.deepEqual(yield* Queue.take(events), { _tag: "Remove", path: filename });
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 it.effect("VCS subscriptions release and recover across a stalled watch worker", () =>
   Effect.gen(function* () {
@@ -51,7 +96,7 @@ it.effect("VCS subscriptions release and recover across a stalled watch worker",
     };
     const workerScope = yield* Scope.make();
     yield* Effect.addFinalizer(() => Scope.close(workerScope, Exit.void));
-    const worker = yield* VcsWatchWorker.make(startWorker).pipe(Scope.provide(workerScope));
+    const worker = yield* WatchWorker.make(startWorker).pipe(Scope.provide(workerScope));
     const main: VcsStatusLocalResult = {
       isRepo: true,
       hasPrimaryRemote: false,
@@ -64,7 +109,7 @@ it.effect("VCS subscriptions release and recover across a stalled watch worker",
     let beforeNextBranchRead: Effect.Effect<void> | undefined;
     const headLookups = yield* Queue.unbounded<string>();
     const broadcaster = yield* VcsStatusBroadcaster.make.pipe(
-      Effect.provideService(VcsWatchWorker.VcsWatchWorker, worker),
+      Effect.provideService(WatchWorker.WatchWorker, worker),
       Effect.provide(
         Layer.merge(
           Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
@@ -288,7 +333,7 @@ it.effect("filters before rename stats and reconciles once after a burst of quic
     const checkedDirs: string[] = [];
     const commands = yield* Queue.unbounded<Command>();
     const port = yield* Deferred.make<WorkerHandlers>();
-    const worker = yield* VcsWatchWorker.make((_, handlers) => {
+    const worker = yield* WatchWorker.make((_, handlers) => {
       Deferred.doneUnsafe(port, Effect.succeed(handlers));
       return {
         ref() {},

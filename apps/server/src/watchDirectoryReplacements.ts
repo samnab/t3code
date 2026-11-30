@@ -13,6 +13,8 @@ import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
+import * as WatchWorker from "./fs/WatchWorker.ts";
+
 /** Buffer parent events before opening the child watch so a replacement cannot strand it. */
 export const watchDirectoryReplacements = <R>(
   watchParent: (ready: Deferred.Deferred<void>) => Stream.Stream<unknown, unknown>,
@@ -38,6 +40,23 @@ export const watchDirectoryReplacements = <R>(
 const watchDirectoryEntry = (path: string, ready: Deferred.Deferred<void>) => {
   const directory = NodePath.dirname(path);
   const name = NodePath.basename(path);
+  return Effect.serviceOption(WatchWorker.WatchWorker).pipe(
+    Effect.map(
+      Option.match({
+        onNone: () => watchDirectoryEntryNative(directory, name, ready),
+        onSome: (worker) =>
+          worker.watchEntry(directory, name, () => Deferred.doneUnsafe(ready, Effect.void)),
+      }),
+    ),
+    Stream.unwrap,
+  );
+};
+
+const watchDirectoryEntryNative = (
+  directory: string,
+  name: string,
+  ready: Deferred.Deferred<void>,
+) => {
   const watchError = (cause: unknown) =>
     PlatformError.systemError({
       _tag: "Unknown",
