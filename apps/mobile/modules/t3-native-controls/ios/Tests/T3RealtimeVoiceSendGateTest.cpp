@@ -51,6 +51,8 @@ int main() {
     uint64_t epoch = gate.open(0, 0, 10 * kSecond);
     check(sent(gate, 5, 10 * kSecond) == 0, "nothing sent at lease deadline");
     check(gate.epoch() == SendGate::kClosed, "expiry closes the gate on the IO path");
+    check(!gate.armed() && gate.faults() == 1,
+          "lease expiry ends the capture lifetime and signals native cleanup");
     check(!gate.renew(epoch, 10 * kSecond, 10 * kSecond), "renew after expiry fails");
     check(sent(gate, 5, 10 * kSecond + 1) == 0, "renew after expiry does not reopen");
   }
@@ -60,6 +62,8 @@ int main() {
     uint64_t epoch = gate.open(0, 0, 10 * kSecond);
     check(!gate.renew(epoch, 10 * kSecond, 10 * kSecond), "renew at deadline fails without IO");
     check(gate.epoch() == SendGate::kClosed, "late renew closes instead of extending");
+    check(!gate.armed() && gate.faults() == 1,
+          "late renewal faults even without IO");
   }
   {
     SendGate gate;

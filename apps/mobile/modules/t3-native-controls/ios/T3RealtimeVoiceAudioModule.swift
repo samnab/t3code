@@ -54,6 +54,10 @@ public final class T3RealtimeVoiceAudioModule: Module {
       session.end(module: self, owner: owner)
     }
 
+    AsyncFunction("endAndWait") { (owner: String, promise: Promise) in
+      session.endAndWait(module: self, owner: owner) { ended in promise.resolve(ended) }
+    }
+
     Function("snapshot") {
       session.snapshot()
     }

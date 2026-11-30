@@ -19,7 +19,7 @@ import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { microphoneArbiter } from "./microphoneArbiter";
 import { returnToVoiceOwner } from "./navigationRef";
-import { mobileVoiceTransport } from "./nativeVoiceTransport";
+import { createNativeWebRtcTransport } from "./nativeWebRtcTransport";
 import { createMobileRealtimeVoiceOwner } from "./realtimeVoiceOwner";
 import { readVoiceOwner, validateVoiceOwner, watchVoiceOwner } from "./voiceOwnerLifecycle";
 
@@ -35,11 +35,14 @@ function requireSuccess<A, E>(result: AtomCommandResult<A, E>): A {
 
 interface RealtimeVoiceContext {
   readonly snapshot: VoiceSnapshot;
-  /** False until the native gated transport ships; callers hide Start instead of faking a call. */
+  /** Requires the installed native gated audio device and a WebRTC transport. */
   readonly available: boolean;
   /** Rejects with a user-facing message when voice cannot start. */
   readonly start: (environmentId: EnvironmentId, threadId: ThreadId) => Promise<void>;
   readonly end: () => void;
+  readonly pause: () => void;
+  readonly resume: () => Promise<void>;
+  readonly setMicMuted: (muted: boolean) => void;
   readonly returnToOwner: (owner: VoiceOwner) => void;
 }
 const Context = createContext<RealtimeVoiceContext | null>(null);
@@ -55,7 +58,7 @@ export function RealtimeVoiceProvider({ children }: { readonly children: ReactNo
   const [owner] = useState(() =>
     createMobileRealtimeVoiceOwner({
       audio: getRealtimeVoiceAudio(),
-      transport: mobileVoiceTransport,
+      transport: createNativeWebRtcTransport,
       arbiter: microphoneArbiter,
       createOperationId: uuidv4,
       validateOwner: validateVoiceOwner,
@@ -90,7 +93,7 @@ export function RealtimeVoiceProvider({ children }: { readonly children: ReactNo
     }),
   );
   const snapshot = useSyncExternalStore(owner.subscribe, owner.getSnapshot);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ends the native voice session on unmount
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the native audio owner when the app-level provider unmounts
   useEffect(() => () => owner.end("Voice ended because the app closed."), [owner]);
   return (
     <Context
@@ -105,6 +108,18 @@ export function RealtimeVoiceProvider({ children }: { readonly children: ReactNo
           }
         },
         end: () => owner.end(),
+        pause: () => owner.pause(),
+        resume: async () => {
+          const current = owner.getSnapshot().owner;
+          if (current) await owner.resume(readVoiceOwner(current.environmentId, current.threadId));
+        },
+        setMicMuted: (muted) => {
+          try {
+            owner.setMicMuted(muted);
+          } catch (error) {
+            owner.end(describeError(error));
+          }
+        },
         returnToOwner: returnToVoiceOwner,
       }}
     >

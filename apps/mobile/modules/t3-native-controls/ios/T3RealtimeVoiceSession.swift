@@ -77,6 +77,7 @@ final class T3RealtimeVoiceSession {
   private var incarnation: Incarnation?
   private var incarnations: UInt64 = 0
   private var cancelFaultWatch: (() -> Void)?
+  private var preparedLeaseExpirations: UInt64 = 0
   // Observers capture the owner they were installed for and act only while it is still
   // `observed`, checking and revoking under `stateLock`. A callback already running for an
   // ended owner therefore cannot revoke, or speak for, its replacement.
@@ -88,6 +89,8 @@ final class T3RealtimeVoiceSession {
   // An ended owner whose audio unit is still being torn down: the session stays active,
   // and nothing may prepare, until the device reports the unit gone.
   private var releasing = false
+  private var releasingOwner: Owner?
+  private var releaseCompletions: [() -> Void] = []
   private var listener: (module: ObjectIdentifier, notify: Listener)?
 
   /// Read by other audio-session users (video preview, dictation) so they leave voice alone,
@@ -116,6 +119,7 @@ final class T3RealtimeVoiceSession {
       let revocations = device.revocationCount &+ 1
       // Faults before this read are the previous lifetime's; later ones fail this attempt.
       let faults = device.faultCount
+      let leaseExpirations = device.leaseExpiryCount
       guard T3RealtimeVoiceAudioDevice.installedInWebRTCModuleOptions else {
         throw T3RealtimeVoiceSessionError.unavailable
       }
@@ -132,6 +136,7 @@ final class T3RealtimeVoiceSession {
         endLocked(current.owner, restore: previous, reason: reason)
         throw T3RealtimeVoiceSessionError.interrupted
       }
+      preparedLeaseExpirations = leaseExpirations
       guard AVAudioApplication.shared.recordPermission == .granted else {
         throw T3RealtimeVoiceSessionError.permissionDenied
       }
@@ -177,6 +182,7 @@ final class T3RealtimeVoiceSession {
       }
       if owner == nil { previous = restore }
       owner = candidate
+      preparedLeaseExpirations = leaseExpirations
       incarnations += 1
       let current = Incarnation(owner: candidate, number: incarnations, faults: faults)
       incarnation = current
@@ -199,6 +205,7 @@ final class T3RealtimeVoiceSession {
   /// faulted since. IO and ADM faults carry no reason of their own.
   private func faultReason(since faults: UInt64) -> String? {
     guard device.faultCount != faults else { return nil }
+    if device.leaseExpiryCount != preparedLeaseExpirations { return "leaseExpired" }
     let noted = stateLock.withLock { observerFault }
     if let noted, noted.count > faults { return noted.reason }
     return "audioFault"
@@ -231,6 +238,34 @@ final class T3RealtimeVoiceSession {
     }
   }
 
+  /// Completes only after the matching owner's audio unit and AVAudioSession are released.
+  /// Repeated cleanup joins the same release; it cannot tear down a replacement owner.
+  func endAndWait(module: AnyObject, owner token: String, completion: @escaping (Bool) -> Void) {
+    let immediate: Bool? = lock.withLock {
+      let moduleId = ObjectIdentifier(module)
+      if let owner, owner.module == moduleId, owner.token == token {
+        releaseCompletions.append { completion(true) }
+        endLocked(owner, restore: previous, reason: nil)
+        return nil
+      }
+      if let ended = releasingOwner, ended.module == moduleId, ended.token == token {
+        releaseCompletions.append { completion(true) }
+        return nil
+      }
+      return false
+    }
+    if let immediate { completion(immediate) }
+  }
+
+  /// The OS background task expires even when JS cannot run, including during mic-only mute.
+  func backgroundGraceExpired() {
+    lock.withLock {
+      guard let owner else { return }
+      device.faultCapture()
+      endLocked(owner, restore: previous, reason: "backgroundGraceExpired")
+    }
+  }
+
   /// Caller holds `lock`. Closes the gate now and drops ownership. The audio session is
   /// restored and deactivated, and `reason` reported for `ended`, only after the device
   /// stopped and disposed its audio unit, since IO must stop before deactivation.
@@ -244,6 +279,7 @@ final class T3RealtimeVoiceSession {
       releasing = true
     }
     owner = nil
+    releasingOwner = ended
     previous = nil
     device.endCapture { [weak self] in
       Self.controlQueue.async { self?.released(ended, restore: restore, reason: reason) }
@@ -252,12 +288,17 @@ final class T3RealtimeVoiceSession {
 
   /// Control queue, once the ended owner's audio unit is gone. Prepare is busy until here.
   private func released(_ ended: Owner, restore: Restore?, reason: String?) {
-    lock.withLock {
+    let completions: [() -> Void] = lock.withLock {
       let session = AVAudioSession.sharedInstance()
       if let restore { try? session.setCategory(restore.0, mode: restore.1, options: restore.2) }
       try? session.setActive(false, options: [.notifyOthersOnDeactivation])
       stateLock.withLock { releasing = false }
+      releasingOwner = nil
+      let completions = releaseCompletions
+      releaseCompletions = []
+      return completions
     }
+    for complete in completions { complete() }
     if let reason { notify(reason, ended) }
   }
 

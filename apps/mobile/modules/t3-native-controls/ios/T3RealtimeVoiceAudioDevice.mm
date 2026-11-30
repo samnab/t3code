@@ -63,6 +63,10 @@ uint64_t SecondsToHostTicks(double seconds) {
   BOOL _playoutInitialized, _recordingInitialized, _playing, _recording;
 }
 
+- (uint64_t)leaseExpiryCount {
+  return _gate.leaseExpirations();
+}
+
 + (instancetype)shared {
   static T3RealtimeVoiceAudioDevice *device;
   static dispatch_once_t once;

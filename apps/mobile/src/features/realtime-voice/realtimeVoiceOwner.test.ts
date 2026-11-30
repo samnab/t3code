@@ -32,10 +32,22 @@ const OWNER: VoiceOwner = {
   accountId: null,
 };
 
-function setup(options: { readonly withTransport?: boolean } = {}) {
+function setup(
+  options: {
+    readonly withTransport?: boolean;
+    readonly capture?: Promise<void>;
+    readonly captureStarted?: () => void;
+    readonly cleanup?: Promise<void>;
+  } = {},
+) {
   const revokedListeners = new Set<(event: RealtimeVoiceAudioRevoked) => void>();
+  let nativeBusy = false;
   const audio: RealtimeVoiceAudio = {
-    prepare: async () => 7,
+    prepare: async () => {
+      if (nativeBusy) throw new Error("busy");
+      nativeBusy = true;
+      return 7;
+    },
     openGate: () => 1,
     renewLease: () => true,
     closeGate: () => true,
@@ -54,11 +66,20 @@ function setup(options: { readonly withTransport?: boolean } = {}) {
     },
   };
   const nativeOwners: string[] = [];
-  const closed = vi.fn();
+  const closed = vi.fn(() => {
+    if (options.cleanup)
+      return options.cleanup.then(() => {
+        nativeBusy = false;
+      });
+    nativeBusy = false;
+  });
+  const setMicMuted = vi.fn();
   const transport = vi.fn<MobileVoiceTransportFactory>((nativeAudio, nativeOwner, events) => {
     nativeOwners.push(nativeOwner);
     return {
       acquireMicrophone: async () => {
+        options.captureStarted?.();
+        await options.capture;
         events.prepared(await nativeAudio.prepare(nativeOwner));
       },
       createOffer: async () => "offer",
@@ -68,6 +89,7 @@ function setup(options: { readonly withTransport?: boolean } = {}) {
       setRemoteDescription: async () => {},
       isConnected: () => true,
       enableMicrophone: () => {},
+      setMicMuted,
       close: closed,
     };
   });
@@ -104,6 +126,7 @@ function setup(options: { readonly withTransport?: boolean } = {}) {
     transport,
     nativeOwners,
     closed,
+    setMicMuted,
     stopProvider,
     revoke,
     revokedListeners,
@@ -121,6 +144,64 @@ function untilOff(owner: MobileRealtimeVoiceOwner): Promise<void> {
 }
 
 describe("createMobileRealtimeVoiceOwner", () => {
+  it("a later Stop cancels an explicit restart waiting for native release", async () => {
+    const cleanup = Promise.withResolvers<void>();
+    const { owner, transport, arbiter } = setup({ cleanup: cleanup.promise });
+    await owner.start(OWNER);
+    owner.end();
+    const restart = owner.start(OWNER);
+    owner.end();
+    cleanup.resolve();
+    await restart;
+    expect(owner.getSnapshot().mode).toBe("off");
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(arbiter.holder()).toBeNull();
+  });
+  it("keeps the microphone reserved through pending capture and native release before immediate restart", async () => {
+    const capture = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const cleanup = Promise.withResolvers<void>();
+    const { owner, arbiter, transport } = setup({
+      capture: capture.promise,
+      captureStarted: entered.resolve,
+      cleanup: cleanup.promise,
+    });
+    const first = owner.start(OWNER);
+    await entered.promise;
+    owner.end();
+    let restarted = false;
+    const restart = owner.start(OWNER).then(() => {
+      restarted = true;
+    });
+    expect(arbiter.holder()).toBe("realtime-voice");
+    expect(arbiter.acquire("dictation")).toBe(false);
+    capture.resolve();
+    await first;
+    expect(owner.getSnapshot().mode).toBe("ending");
+    expect(restarted).toBe(false);
+    expect(transport).toHaveBeenCalledTimes(1);
+    cleanup.resolve();
+    await restart;
+    expect(owner.getSnapshot().mode).toBe("transmitting");
+    expect(transport).toHaveBeenCalledTimes(2);
+    const off = untilOff(owner);
+    owner.end();
+    await off;
+    expect(arbiter.holder()).toBeNull();
+  });
+  it("forwards mic-only mute through the revocable transport without ending playback", async () => {
+    const { owner, closed, setMicMuted } = setup();
+    await owner.start(OWNER);
+    owner.setMicMuted(true);
+    expect(setMicMuted).toHaveBeenCalledWith(true);
+    expect(owner.getSnapshot()).toMatchObject({ mode: "transmitting", micMuted: true });
+    expect(closed).not.toHaveBeenCalled();
+    owner.setMicMuted(false);
+    expect(setMicMuted).toHaveBeenLastCalledWith(false);
+    const off = untilOff(owner);
+    owner.end();
+    await off;
+  });
   it("rejects start without a transport and leaves the microphone unclaimed", async () => {
     const { owner, arbiter } = setup({ withTransport: false });
 

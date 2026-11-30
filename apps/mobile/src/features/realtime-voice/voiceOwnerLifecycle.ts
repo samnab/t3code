@@ -1,3 +1,5 @@
+import { msg } from "gt-react-native";
+import { m } from "../../i18n/messages";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import type { VoiceOwner } from "@t3tools/client-runtime/realtime-voice";
 import {
@@ -26,7 +28,9 @@ export function readVoiceOwner(environmentId: EnvironmentId, threadId: ThreadId)
     environment.connection.phase !== "connected" ||
     !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
   ) {
-    throw new Error("Voice needs a connected, authorized conversation.");
+    throw new Error(
+      "Voice needs a connected environment and permission to operate this conversation.",
+    );
   }
   if (thread.activeProviderThreadId === null) {
     throw new Error("Send a message in this conversation before starting voice.");
@@ -45,6 +49,9 @@ export function readVoiceOwner(environmentId: EnvironmentId, threadId: ThreadId)
   const session = projection?.providerSessions.find(
     (candidate) => candidate.id === providerSessionId,
   );
+  if (session && session.driver !== "codex") {
+    throw new Error("Voice conversations are available for Codex threads only.");
+  }
   if (
     !providerSessionId ||
     !session ||
@@ -57,16 +64,13 @@ export function readVoiceOwner(environmentId: EnvironmentId, threadId: ThreadId)
       "Voice needs a loaded provider session. Send a message in this conversation first.",
     );
   }
-  if (session.driver !== "codex") {
-    throw new Error("Realtime voice is currently available for loaded Codex conversations.");
-  }
   return {
     environmentId,
     threadId,
     providerInstanceId: thread.providerInstanceId,
     providerThreadId: thread.activeProviderThreadId,
     providerSessionId,
-    threadTitle: thread.title || "Untitled conversation",
+    threadTitle: thread.title || m(msg("Untitled conversation")),
     environmentLabel: environment.entry.target.label,
     accountId: appAtomRegistry.get(managedRelaySessionAtom)?.accountId ?? null,
   };

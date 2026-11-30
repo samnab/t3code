@@ -38,6 +38,7 @@ final class T3RealtimeVoiceAudioDevice {
   }
   func faultCapture() { fault() }
   /// Models a running audio unit that only the ADM thread may stop.
+  var leaseExpiryCount: UInt64 = 0
   var unitLive = false
   /// Blocks posted to the fake ADM thread; `runADM` runs them.
   var adm: [() -> Void] = []
@@ -408,6 +409,54 @@ func check(_ ok: Bool, _ what: String) {
       check(!session.ownsAudioSession && !audio.active, "\(reason): owner and audio session released without JS")
       check(faultEvents.count == before + 1 && faultEvents.last?.0 == reason && faultEvents.last?.1 == faultedOwner,
         "\(reason): reported once with its reason")
+    }
+
+    // A deliberate end joins native teardown; cancellation cannot announce off before release.
+    _ = try session.prepare(owner: "barrier", module: a)
+    device.unitLive = true
+    var completed = 0
+    session.endAndWait(module: a, owner: "barrier") { ended in
+      check(
+        ended && !device.unitLive && !audio.active && !session.ownsAudioSession,
+        "end completion follows audio-unit teardown and session deactivation")
+      completed += 1
+    }
+    session.endAndWait(module: a, owner: "barrier") { _ in completed += 1 }
+    check(
+      completed == 0 && session.ownsAudioSession && device.adm.count == 1,
+      "repeated end waits behind one native release")
+    settle()
+    check(completed == 2, "all end waiters complete exactly once")
+    _ = try session.prepare(owner: "replacement", module: a)
+    session.endAndWait(module: a, owner: "barrier") { ended in
+      check(!ended, "stale end cannot touch replacement")
+    }
+    check(device.captureArmed, "replacement survives stale cleanup")
+    _ = session.end(module: a)
+    settle()
+
+    for reason in ["leaseExpired", "backgroundGraceExpired"] {
+      let expired = try session.prepare(owner: "expiry", module: a)
+      var expiredEvents: [(String, T3RealtimeVoiceSession.Owner)] = []
+      session.setRevokedListener(module: a) { expiredEvents.append(($0, $1)) }
+      if reason == "leaseExpired" {
+        _ = try session.openGate(owner: "expiry", module: a, leaseSeconds: 10)
+        device.leaseExpiryCount += 1
+        device.fault()
+        faultWatches.drainLive()
+      } else {
+        // No send epoch: grace expiry must terminate muted calls too.
+        session.backgroundGraceExpired()
+        session.backgroundGraceExpired()
+      }
+      check(!device.captureArmed && expiredEvents.isEmpty, "\(reason): closes before reporting")
+      check(device.adm.count == 1, "\(reason): one native teardown without JS")
+      settle()
+      check(!session.ownsAudioSession && !audio.active, "\(reason): native owner fully released")
+      let reported = expiredEvents.first
+      check(
+        expiredEvents.count == 1 && reported?.0 == reason && reported?.1 == expired,
+        "\(reason): accurate terminal reason reported once")
     }
 
     if failures == 0 { print("T3RealtimeVoiceSession harness: all checks passed") }

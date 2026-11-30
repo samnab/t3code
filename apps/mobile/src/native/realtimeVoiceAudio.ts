@@ -1,7 +1,7 @@
-// iOS feeds WebRTC only through a default-deny native send gate; other platforms must not
-// fall back to an ungated mic. Order: `prepare(owner)`, create the peer, require
-// `snapshot().adopted`, `openGate`, renew the lease while sending, then `closeGate`/`end`.
-// A failed renewal means native code already closed the gate.
+/** Native capture/playout owner. iOS feeds WebRTC only through a default-deny send gate.
+ * Prepare before creating the peer; require adoption before attaching audio. Only fresh,
+ * leased epochs send input. Await end before giving another audio user the microphone.
+ */
 export interface RealtimeVoiceAudioSnapshot {
   readonly installed: boolean;
   readonly adopted: boolean;
@@ -32,11 +32,13 @@ export interface RealtimeVoiceAudio {
   /** Extends an open epoch. Never reopens a closed or expired one. */
   readonly renewLease: (epoch: number, leaseSeconds: number) => boolean;
   readonly closeGate: (epoch: number) => boolean;
+  /** Resolves only after native capture teardown and audio-session deactivation finish. */
   readonly end: (owner: string) => Promise<boolean>;
   readonly snapshot: () => RealtimeVoiceAudioSnapshot;
-  // Terminal: fires once after a fault, after native code closed the gate and released audio;
-  // never for a deliberate `end`. `prepare` may reject `busy` until teardown finishes.
-  // Prepare again only on a new user action.
+  /** Terminal fault notification, stamped with owner and generation. Native capture and
+   * audio-session release have already finished. Deliberate ends resolve `end` instead.
+   * A new capture always requires a new user action.
+   */
   readonly addRevokedListener: (listener: (event: RealtimeVoiceAudioRevoked) => void) => {
     remove: () => void;
   };

@@ -9,6 +9,7 @@ import {
 import { View } from "react-native";
 
 import { ScreenContent } from "../../components/ui/ScreenContent";
+import { ThreadVoiceControl } from "../realtime-voice/ThreadVoiceControl";
 import { ThreadDetailScreen, type ThreadDetailScreenProps } from "./ThreadDetailScreen";
 
 type ThreadScreenContent =
@@ -117,12 +118,18 @@ function ThreadScreenOutlet() {
   if (content === null) return null;
   const screenProps = "props" in content ? content.props : null;
   const fallback = "fallback" in content ? content.fallback : null;
+  const voiceTarget =
+    screenProps && !screenProps.draftMode && content.header != null
+      ? { environmentId: screenProps.environmentId, threadId: screenProps.selectedThread.id }
+      : null;
   return (
     <>
       {content.header}
-      <ScreenContent surface="canvas">
-        {screenProps === null ? fallback : <ThreadDetailScreen {...screenProps} />}
-      </ScreenContent>
+      <ThreadVoiceControl target={voiceTarget}>
+        <ScreenContent surface="canvas">
+          {screenProps === null ? fallback : <ThreadDetailScreen {...screenProps} />}
+        </ScreenContent>
+      </ThreadVoiceControl>
     </>
   );
 }
