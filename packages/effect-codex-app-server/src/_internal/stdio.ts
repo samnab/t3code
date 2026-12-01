@@ -65,7 +65,9 @@ const BEARER_TOKEN_PATTERN = /\bBearer\s+[A-Za-z0-9._\-+=/]+/gi;
 
 export const appendStderrTail = (current: string, chunk: string): string => {
   const next = `${current}${chunk.replaceAll("\0", "").replace(BEARER_TOKEN_PATTERN, "Bearer [redacted]")}`;
-  return next.length <= STDERR_TAIL_MAX_CHARS ? next : next.slice(-STDERR_TAIL_MAX_CHARS);
+  return next.length <= STDERR_TAIL_MAX_CHARS
+    ? next
+    : next.slice(-STDERR_TAIL_MAX_CHARS).replace(/^[\uDC00-\uDFFF]/, "");
 };
 
 // Node launchers print the actionable error between a source excerpt and stack frames.
@@ -99,8 +101,8 @@ export const stderrExcerpt = (tail: string): string | undefined => {
     return excerpt;
   }
   return excerpt !== line
-    ? `…${excerpt.slice(-(STDERR_EXCERPT_MAX_CHARS - 1))}`
-    : `${excerpt.slice(0, STDERR_EXCERPT_MAX_CHARS - 1)}…`;
+    ? `…${excerpt.slice(-(STDERR_EXCERPT_MAX_CHARS - 1)).replace(/^[\uDC00-\uDFFF]/, "")}`
+    : `${excerpt.slice(0, STDERR_EXCERPT_MAX_CHARS - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
 };
 
 export const makeStderrTail = Effect.fn("makeStderrTail")(function* (
