@@ -15,9 +15,7 @@ it("prepends an active T3 goal to provider input", () => {
     },
   });
 
-  expect(text).toContain(
-    '<thread_goal iteration="2" max="10">\nShip the goal loop\n</thread_goal>',
-  );
+  expect(text).toContain('<thread_goal iteration="2">\nShip the goal loop\n</thread_goal>');
   expect(text.endsWith("\n\nImplement the next step")).toBe(true);
 });
 

@@ -4591,9 +4591,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return update({ state: "idle" });
         case "continue":
           if (loop.state === "completed") return null;
-          return loop.iterations >= loop.maxIterations
-            ? update({ state: "capped", reason: `Reached ${loop.maxIterations} iterations.` })
-            : update({ state: "running", iterations: loop.iterations + 1 });
+          return update({ state: "running", iterations: loop.iterations + 1 });
         case "complete":
           return update({ state: "completed" });
         case "block":

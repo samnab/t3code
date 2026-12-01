@@ -103,7 +103,7 @@ it("stops when the agent completes or blocks the goal", () => {
   });
 });
 
-it("caps the loop after its configured iteration limit", () => {
+it("keeps going past the stored iteration limit", () => {
   expect(
     planGoalLoop(
       { goalLoop: goalLoop({ iterations: 3 }) },
@@ -113,12 +113,7 @@ it("caps the loop after its configured iteration limit", () => {
         messages: [{ role: "assistant", runId: "run-3", text: "Not done" }],
       },
     ),
-  ).toEqual({
-    type: "update",
-    state: "capped",
-    key: "run-3",
-    reason: "Reached 3 iterations.",
-  });
+  ).toEqual({ type: "send", advance: true, key: "run-3" });
 });
 
 it("holds settled, archived, blocked, and runtime-waiting threads", () => {

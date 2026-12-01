@@ -556,6 +556,8 @@ export const ThreadGoalLoop = Schema.Struct({
   state: ThreadGoalLoopState,
   mode: ThreadGoalLoopMode,
   iterations: NonNegativeInt,
+  // Not enforced: goal loops run until completed, blocked, or paused. Kept so
+  // persisted loops and older clients still decode; "capped" likewise.
   maxIterations: PositiveInt,
   reason: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   updatedAt: Schema.DateTimeUtc,

@@ -3879,9 +3879,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       data-chat-composer-form="true"
       {...threadContextDropTargetProps()}
     >
+      {/* Outside the Dock: it hides unless it holds an attached banner surface. */}
+      {props.goalEditor ? <div className="mb-2">{props.goalEditor}</div> : null}
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
-          {props.goalEditor}
           <ComposerBannerStack items={shelfItems} />
           {showComposerTopDrawer ? (
             <ComposerBanner.Attachment>
