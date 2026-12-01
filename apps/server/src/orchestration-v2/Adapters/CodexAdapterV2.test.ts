@@ -3075,6 +3075,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               type: "emit_inbound",
               frame: { id: 4, error: { code: -32603, message: "Stop outcome unknown" } },
             },
+            ...voiceStopEntries(threadId, 5).slice(0, 2),
           ],
         }),
       );
@@ -3138,6 +3139,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               type: "emit_inbound",
               frame: { id: 4, error: { code: -32603, message: "Stop outcome unknown" } },
             },
+            ...voiceStopEntries(threadId, 5).slice(0, 2),
           ],
         }),
         undefined,
@@ -3173,6 +3175,52 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         }).pipe(Effect.result))._tag,
         "Failure",
       );
+      const replay = yield* Ref.get(harness.replayDriver.state);
+      assert.isNull(replay.failure);
+      assert.equal(replay.cursor, harness.replayDriver.transcript.entries.length);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("retries realtime voice stop after a native rejection", () =>
+    Effect.gen(function* () {
+      const threadId = "voice-retry-stop";
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: threadId,
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId: threadId,
+              nativeTurnId: "unused",
+              prompt: "unused",
+            }).slice(0, 5),
+            ...voiceStartEntries(threadId, 3),
+            voiceStopEntries(threadId, 4)[0]!,
+            {
+              type: "emit_inbound",
+              frame: { id: 4, error: { code: -32603, message: "Stop failed" } },
+            },
+            ...voiceStopEntries(threadId, 5),
+          ],
+        }),
+      );
+      yield* harness.runtime.startRealtimeVoice!({
+        providerThread: harness.providerThread,
+        sdp: "offer",
+      });
+      const stop = harness.runtime.stopRealtimeVoice!({ providerThread: harness.providerThread });
+
+      yield* stop.pipe(Effect.flip);
+      yield* stop;
+      assert.isFalse(yield* harness.runtime.hasActiveRealtimeVoice!());
       const replay = yield* Ref.get(harness.replayDriver.state);
       assert.isNull(replay.failure);
       assert.equal(replay.cursor, harness.replayDriver.transcript.entries.length);

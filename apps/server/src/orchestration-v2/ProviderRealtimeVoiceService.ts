@@ -1,5 +1,4 @@
 import {
-  type OrchestrationV2ThreadHandoff,
   ProviderRealtimeVoiceError,
   type ProviderRealtimeVoiceStartInput,
   type ProviderRealtimeVoiceStartResult,
@@ -60,13 +59,9 @@ export const layer: Layer.Layer<
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runtimePolicy = yield* RuntimePolicyV2;
 
-    // Only for refusals that leave no call open, so clients need not stop one.
+    // Only for refusals before any provider call, so clients know no call can be left open.
     const fail = (threadId: ThreadId, cause: string) =>
       new ProviderRealtimeVoiceError({ threadId, cause, refusedBeforeStart: true });
-
-    // Matches the orchestrator's refusal of sends on a thread moving or moved to another machine.
-    const movedTo = (handoff: OrchestrationV2ThreadHandoff | undefined) =>
-      handoff?.state === "departing" || handoff?.state === "departed" ? handoff.label : null;
 
     const resolve = Effect.fn("ProviderRealtimeVoiceService.resolve")(function* (
       threadId: ThreadId,
@@ -78,9 +73,10 @@ export const layer: Layer.Layer<
         ["providerThreads", "providerSessions", "runs", "contextHandoffs", "messages"],
         { messageRoles: ["user"] },
       );
-      const movedLabel = movedTo(records.thread.handoff);
-      if (load && movedLabel !== null)
-        return yield* fail(threadId, `This thread moved to ${movedLabel}.`);
+      // Matches the orchestrator's refusal of sends on a thread moving or moved to another machine.
+      const handoff = records.thread.handoff;
+      if (load && (handoff?.state === "departing" || handoff?.state === "departed"))
+        return yield* fail(threadId, `This thread moved to ${handoff.label}.`);
       const providerThread =
         source.providerThreadId === undefined
           ? (records.providerThreads.find(
@@ -201,25 +197,11 @@ export const layer: Layer.Layer<
               input.threadId,
               `Provider '${runtime.driver}' does not support realtime voice.`,
             );
-          const started = yield* runtime.startRealtimeVoice({
+          return yield* runtime.startRealtimeVoice({
             providerThread,
             sdp: input.sdp,
             ...(input.operationId === undefined ? {} : { operationId: input.operationId }),
           });
-          // A move can commit while the call loads; a moving thread keeps no voice call.
-          // A failed stop surfaces as a plain error, so the client treats the call as open.
-          const { thread } = yield* projections.getThreadRecords(input.threadId, []);
-          const movedLabel = movedTo(thread.handoff);
-          if (movedLabel === null) return started;
-          if (runtime.stopRealtimeVoice !== undefined)
-            yield* runtime.stopRealtimeVoice({
-              providerThread,
-              ...(started.operationId === undefined ? {} : { operationId: started.operationId }),
-              ...(started.voiceSessionToken === undefined
-                ? {}
-                : { voiceSessionToken: started.voiceSessionToken }),
-            });
-          return yield* fail(input.threadId, `This thread moved to ${movedLabel}.`);
         },
         (effect, input) => effect.pipe(mapError(input.threadId)),
       ),

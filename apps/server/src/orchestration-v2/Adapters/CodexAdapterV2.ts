@@ -6433,6 +6433,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 session.stopAcknowledged = true;
               }),
             ),
+            Effect.onError(() =>
+              Effect.sync(() => {
+                session.stopping = false;
+              }),
+            ),
           );
         });
         yield* client.handleServerNotification("thread/realtime/started", (payload) =>
