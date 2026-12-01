@@ -3153,6 +3153,8 @@
   "1e358a7392662403": "Invalid terminal launch input",
   "78afe8f657a424b5": "This environment could not report usage.",
   "7e007018635dcd2b": "This connection cannot change threads or projects.",
+  "58498e150564789e": "Voice ended because this thread moved to another machine.",
+  "8cfb63bcb8a02f43": "Voice conversations are available for Codex threads only.",
   "87e3e1be8d076ca6": "Could not reach this environment. Try again.",
   "74a8fc3d3e10acaf": "This sign-in link is incomplete",
   "820397d04d4ea2df": "Close this page and start the sign-in again from your agent.",

@@ -3153,6 +3153,8 @@
   "1e358a7392662403": "Paramètres de lancement du terminal non valides",
   "78afe8f657a424b5": "Cet environnement n’a pas pu signaler son utilisation.",
   "7e007018635dcd2b": "Cette connexion ne peut pas modifier les fils ni les projets.",
+  "58498e150564789e": "L’appel vocal s’est terminé parce que ce fil a été déplacé vers une autre machine.",
+  "8cfb63bcb8a02f43": "Les appels vocaux sont disponibles uniquement dans les fils Codex.",
   "87e3e1be8d076ca6": "Impossible de joindre cet environnement. Réessayez.",
   "74a8fc3d3e10acaf": "Ce lien de connexion est incomplet",
   "820397d04d4ea2df": "Fermez cette page et relancez la connexion depuis votre agent.",

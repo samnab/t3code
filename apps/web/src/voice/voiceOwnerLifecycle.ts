@@ -1,15 +1,17 @@
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import { shouldEndVoiceForHandoff, type VoiceOwner } from "@t3tools/client-runtime/realtime-voice";
 import * as Option from "effect/Option";
+import { msg } from "gt-react";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { m } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "../state/presentation";
 import { environmentSession, readEnvironmentScope } from "../state/session";
 import { environmentThreadDetails, environmentThreadShells } from "../state/threads";
-import type { VoiceOwner } from "@t3tools/client-runtime/realtime-voice";
 
 const NO_SESSION_MESSAGE =
   "Voice needs a working provider session. Send a message in this conversation first.";
@@ -31,7 +33,7 @@ export function voiceProviderIneligibility(
     return NO_SESSION_MESSAGE;
   }
   if ((session?.driver ?? providerThread.driver) !== "codex") {
-    return "Realtime voice is currently available for Codex conversations.";
+    return m(msg("Voice conversations are available for Codex threads only."));
   }
   return null;
 }
@@ -77,7 +79,7 @@ export function readVoiceOwner(environmentId: EnvironmentId, threadId: ThreadId)
     providerInstanceId: thread.providerInstanceId,
     providerThreadId: thread.activeProviderThreadId,
     providerSessionId,
-    threadTitle: thread.title || "Untitled conversation",
+    threadTitle: thread.title || m(msg("Untitled thread")),
     environmentLabel: environment.entry.target.label,
     accountId: appAtomRegistry.get(managedRelaySessionAtom)?.accountId ?? null,
   };
@@ -100,7 +102,12 @@ export function validateVoiceOwner(owner: VoiceOwner): void {
 /** Keep subscriptions on the originating environment even when its routed view disappears. */
 export function watchVoiceOwner(owner: VoiceOwner, lost: (reason: string) => void): () => void {
   const accountId = owner.accountId;
+  const threadAtom = environmentThreadShells.threadShellAtom(owner);
   const validate = () => {
+    if (shouldEndVoiceForHandoff(appAtomRegistry.get(threadAtom)?.handoff)) {
+      lost(m(msg("Voice ended because this thread moved to another machine.")));
+      return;
+    }
     try {
       const current = readVoiceOwner(owner.environmentId, owner.threadId);
       if (
@@ -119,7 +126,7 @@ export function watchVoiceOwner(owner: VoiceOwner, lost: (reason: string) => voi
   };
   const cleanups = [
     appAtomRegistry.subscribe(environmentThreadDetails.stateAtom(owner), validate),
-    appAtomRegistry.subscribe(environmentThreadShells.threadShellAtom(owner), validate),
+    appAtomRegistry.subscribe(threadAtom, validate),
     appAtomRegistry.subscribe(
       environmentPresentations.presentationAtom(owner.environmentId),
       validate,

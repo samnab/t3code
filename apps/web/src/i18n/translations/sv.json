@@ -3153,6 +3153,8 @@
   "1e358a7392662403": "Ogiltig indata för terminalstart",
   "78afe8f657a424b5": "Den här miljön kunde inte rapportera användning.",
   "7e007018635dcd2b": "Den här anslutningen kan inte ändra trådar eller projekt.",
+  "58498e150564789e": "Röstsamtalet avslutades eftersom den här tråden flyttades till en annan dator.",
+  "8cfb63bcb8a02f43": "Röstsamtal är bara tillgängliga i Codex-trådar.",
   "87e3e1be8d076ca6": "Kunde inte nå den här miljön. Försök igen.",
   "74a8fc3d3e10acaf": "Den här inloggningslänken är ofullständig",
   "820397d04d4ea2df": "Stäng den här sidan och starta inloggningen igen från din agent.",

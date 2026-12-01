@@ -6024,6 +6024,7 @@
   "8cfb63bcb8a02f43": "Les appels vocaux sont disponibles uniquement dans les fils Codex.",
   "9f053ca286ae47d5": "Un appel vocal nécessite une session du fournisseur chargée. Envoyez d’abord un message dans cette conversation.",
   "1f6c4bcebe5f3443": "Le fournisseur ou le compte de cette conversation a changé. Sélectionnez de nouveau la conversation avant de lancer un appel vocal.",
+  "58498e150564789e": "L’appel vocal s’est terminé parce que ce fil a été déplacé vers une autre machine.",
   "15b87eaf9792563a": "L’appel vocal a pris fin car le fournisseur de cette conversation a changé.",
   "e74be8ca65664d17": "L’appel vocal a pris fin car le compte connecté a changé.",
   "3211a3ac8088eb0c": "L’appel vocal a pris fin car la conversation, la connexion ou l’autorisation est indisponible.",

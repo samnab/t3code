@@ -3153,6 +3153,8 @@
   "1e358a7392662403": "Datos de inicio de terminal no válidos",
   "78afe8f657a424b5": "Este entorno no pudo informar del uso.",
   "7e007018635dcd2b": "Esta conexión no puede cambiar hilos ni proyectos.",
+  "58498e150564789e": "La llamada de voz terminó porque este hilo se trasladó a otro equipo.",
+  "8cfb63bcb8a02f43": "Las conversaciones de voz solo están disponibles en los hilos de Codex.",
   "87e3e1be8d076ca6": "No se pudo acceder a este entorno. Vuelve a intentarlo.",
   "74a8fc3d3e10acaf": "Este enlace de inicio de sesión está incompleto",
   "820397d04d4ea2df": "Cierra esta página y vuelve a iniciar sesión desde tu agente.",

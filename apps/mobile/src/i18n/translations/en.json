@@ -6032,6 +6032,7 @@
   "8cfb63bcb8a02f43": "Voice conversations are available for Codex threads only.",
   "9f053ca286ae47d5": "Voice needs a loaded provider session. Send a message in this conversation first.",
   "1f6c4bcebe5f3443": "The conversation's provider or account changed. Select it again before starting voice.",
+  "58498e150564789e": "Voice ended because this thread moved to another machine.",
   "15b87eaf9792563a": "Voice ended because the conversation's provider changed.",
   "e74be8ca65664d17": "Voice ended because the signed-in account changed.",
   "3211a3ac8088eb0c": "Voice ended because its conversation, connection, or permission is unavailable.",

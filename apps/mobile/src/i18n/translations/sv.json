@@ -6030,6 +6030,7 @@
   "8cfb63bcb8a02f43": "Röstsamtal är bara tillgängliga i Codex-trådar.",
   "9f053ca286ae47d5": "Ett röstsamtal kräver en inläst leverantörssession. Skicka först ett meddelande i den här konversationen.",
   "1f6c4bcebe5f3443": "Konversationens leverantör eller konto har ändrats. Välj konversationen igen innan du startar ett röstsamtal.",
+  "58498e150564789e": "Röstsamtalet avslutades eftersom den här tråden flyttades till en annan dator.",
   "15b87eaf9792563a": "Röstsamtalet avslutades eftersom konversationens leverantör ändrades.",
   "e74be8ca65664d17": "Röstsamtalet avslutades eftersom det inloggade kontot ändrades.",
   "3211a3ac8088eb0c": "Röstsamtalet avslutades eftersom konversationen, anslutningen eller behörigheten inte är tillgänglig.",

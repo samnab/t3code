@@ -6024,6 +6024,7 @@
   "8cfb63bcb8a02f43": "As conversas por voz só estão disponíveis nos tópicos do Codex.",
   "9f053ca286ae47d5": "A conversa por voz exige uma sessão carregada do provedor. Envie uma mensagem nesta conversa primeiro.",
   "1f6c4bcebe5f3443": "O provedor ou a conta desta conversa mudou. Selecione a conversa novamente antes de iniciar uma chamada de voz.",
+  "58498e150564789e": "A chamada de voz foi encerrada porque esta thread foi movida para outro computador.",
   "15b87eaf9792563a": "A conversa por voz terminou porque o provedor da conversa mudou.",
   "e74be8ca65664d17": "A conversa por voz terminou porque a conta conectada mudou.",
   "3211a3ac8088eb0c": "A conversa por voz terminou porque a conversa, a conexão ou a permissão deixou de estar disponível.",

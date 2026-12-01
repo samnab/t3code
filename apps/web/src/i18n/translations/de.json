@@ -3154,6 +3154,8 @@
   "1e358a7392662403": "Ungültige Eingabe zum Starten des Terminals",
   "78afe8f657a424b5": "Diese Umgebung konnte keine Nutzung melden.",
   "7e007018635dcd2b": "Diese Verbindung kann keine Threads oder Projekte ändern.",
+  "58498e150564789e": "Das Sprachgespräch wurde beendet, weil dieser Thread auf einen anderen Rechner verschoben wurde.",
+  "8cfb63bcb8a02f43": "Sprachgespräche sind nur in Codex-Unterhaltungen verfügbar.",
   "87e3e1be8d076ca6": "Diese Umgebung ist nicht erreichbar. Versuche es erneut.",
   "74a8fc3d3e10acaf": "Dieser Anmeldelink ist unvollständig",
   "820397d04d4ea2df": "Schließe diese Seite und starte die Anmeldung erneut über deinen Agenten.",

@@ -3153,6 +3153,8 @@
   "1e358a7392662403": "Entrada de inicialização do terminal inválida",
   "78afe8f657a424b5": "Este ambiente não conseguiu informar o uso.",
   "7e007018635dcd2b": "Esta conexão não pode alterar threads nem projetos.",
+  "58498e150564789e": "A chamada de voz foi encerrada porque esta thread foi movida para outro computador.",
+  "8cfb63bcb8a02f43": "As conversas por voz só estão disponíveis nos tópicos do Codex.",
   "87e3e1be8d076ca6": "Não foi possível acessar este ambiente. Tente novamente.",
   "74a8fc3d3e10acaf": "Este link de login está incompleto",
   "820397d04d4ea2df": "Feche esta página e inicie o login novamente pelo seu agente.",

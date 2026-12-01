@@ -716,6 +716,8 @@ describe("app-owned realtime voice", () => {
     const pending = f.controller.start(f.owner);
     await f.entered.promise;
     f.loseOwner("Provider replaced");
+    expect(f.transports[0]?.closed).toBe(true);
+    expect(f.stopProvider).not.toHaveBeenCalled();
     const off = whenOff(f.controller);
     f.gate.resolve();
     await pending;

@@ -3152,6 +3152,8 @@
   "1e358a7392662403": "Nieprawidłowe dane wejściowe uruchomienia terminala",
   "78afe8f657a424b5": "To środowisko nie mogło zgłosić użycia.",
   "7e007018635dcd2b": "To połączenie nie może zmieniać wątków ani projektów.",
+  "58498e150564789e": "Połączenie głosowe zakończyło się, ponieważ ten wątek przeniesiono na inny komputer.",
+  "8cfb63bcb8a02f43": "Połączenia głosowe są dostępne tylko w wątkach Codex.",
   "87e3e1be8d076ca6": "Nie udało się dotrzeć do tego środowiska. Spróbuj ponownie.",
   "74a8fc3d3e10acaf": "Ten link logowania jest niekompletny",
   "820397d04d4ea2df": "Zamknij tę stronę i rozpocznij logowanie ponownie ze swojego agenta.",

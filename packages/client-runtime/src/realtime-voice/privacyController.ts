@@ -2,6 +2,7 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import {
   type EnvironmentId,
+  type OrchestrationV2ThreadHandoff,
   type ProviderInstanceId,
   ProviderRealtimeVoiceError,
   type ProviderSessionId,
@@ -9,6 +10,12 @@ import {
   type ProviderRealtimeVoiceStartResult,
   type ThreadId,
 } from "@t3tools/contracts";
+
+export function shouldEndVoiceForHandoff(
+  handoff: OrchestrationV2ThreadHandoff | null | undefined,
+): boolean {
+  return handoff?.state === "departing" || handoff?.state === "departed";
+}
 
 export interface VoiceOwner {
   readonly environmentId: EnvironmentId;

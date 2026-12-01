@@ -1,5 +1,5 @@
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
-import type { VoiceOwner } from "@t3tools/client-runtime/realtime-voice";
+import { shouldEndVoiceForHandoff, type VoiceOwner } from "@t3tools/client-runtime/realtime-voice";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
@@ -113,7 +113,12 @@ export function validateVoiceOwner(owner: VoiceOwner): void {
 /** Keep subscriptions on the originating environment even when its screen is gone. */
 export function watchVoiceOwner(owner: VoiceOwner, lost: (reason: string) => void): () => void {
   const accountId = owner.accountId;
+  const threadAtom = environmentThreadShells.threadShellAtom(owner);
   const validate = () => {
+    if (shouldEndVoiceForHandoff(appAtomRegistry.get(threadAtom)?.handoff)) {
+      lost(m(msg("Voice ended because this thread moved to another machine.")));
+      return;
+    }
     try {
       const current = readCurrentVoiceOwner(owner.environmentId, owner.threadId, m, false);
       if (
@@ -134,7 +139,7 @@ export function watchVoiceOwner(owner: VoiceOwner, lost: (reason: string) => voi
   };
   const cleanups = [
     appAtomRegistry.subscribe(environmentThreadDetails.stateAtom(owner), validate),
-    appAtomRegistry.subscribe(environmentThreadShells.threadShellAtom(owner), validate),
+    appAtomRegistry.subscribe(threadAtom, validate),
     appAtomRegistry.subscribe(
       environmentPresentations.presentationAtom(owner.environmentId),
       validate,

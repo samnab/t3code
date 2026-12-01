@@ -6024,6 +6024,7 @@
   "8cfb63bcb8a02f43": "Las conversaciones de voz solo están disponibles en los hilos de Codex.",
   "9f053ca286ae47d5": "La conversación de voz requiere una sesión del proveedor cargada. Envía primero un mensaje en esta conversación.",
   "1f6c4bcebe5f3443": "Cambió el proveedor o la cuenta de la conversación. Vuelve a seleccionarla antes de iniciar una conversación de voz.",
+  "58498e150564789e": "La llamada de voz terminó porque este hilo se trasladó a otro equipo.",
   "15b87eaf9792563a": "La conversación de voz terminó porque cambió el proveedor de la conversación.",
   "e74be8ca65664d17": "La conversación de voz terminó porque cambió la cuenta con la que iniciaste sesión.",
   "3211a3ac8088eb0c": "La conversación de voz terminó porque la conversación, la conexión o el permiso ya no están disponibles.",
