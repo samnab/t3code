@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -140,6 +141,8 @@ it("holds settled, archived, blocked, and runtime-waiting threads", () => {
   expect(canDriveGoalLoop({ ...driveable, archivedAt: NOW })).toBe(false);
   expect(canDriveGoalLoop({ ...driveable, goalLoop: goalLoop({ state: "blocked" }) })).toBe(false);
   expect(canDriveGoalLoop({ ...driveable, pendingRuntimeRequest: { id: "request" } })).toBe(false);
+  expect(canDriveGoalLoop({ ...driveable, handoff: { state: "departing" } })).toBe(false);
+  expect(canDriveGoalLoop({ ...driveable, handoff: { state: "departed" } })).toBe(false);
 });
 
 function appThread(): OrchestrationV2AppThread {
@@ -241,6 +244,51 @@ it.effect("dispatches a recoverable continuation with native agent/server proven
       createdBy: "agent",
       creationSource: "server",
     });
+  }).pipe(Effect.provide(testLayer));
+});
+
+it.effect("spends no iteration on a thread that started moving after the snapshot", () => {
+  const dispatched: Array<Record<string, unknown>> = [];
+  const sent: ThreadManagement.ThreadManagementSendInput[] = [];
+  const shell = threadShell();
+  const testLayer = layer.pipe(
+    Layer.provide(
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getShellSnapshot: () =>
+          Effect.succeed({
+            schemaVersion: 1,
+            snapshotSequence: 1,
+            threads: [shell],
+            archivedThreads: [],
+          }),
+        getThreadProjection: () => Effect.succeed(threadProjection()),
+        getThreadShell: () =>
+          Effect.succeed({
+            ...shell,
+            handoff: {
+              state: "departing" as const,
+              handoffId: "move",
+              environmentId: EnvironmentId.make("other-mac"),
+              label: "Other Mac",
+            },
+          }),
+        dispatch: (command) =>
+          Effect.sync(() => {
+            dispatched.push(command);
+            return {} as never;
+          }),
+        sendToThread: (input) => {
+          sent.push(input);
+          return Effect.die("stop after capture");
+        },
+      }),
+    ),
+  );
+
+  return Effect.gen(function* () {
+    yield* (yield* GoalLoopService).runDueWork;
+    expect(dispatched).toHaveLength(0);
+    expect(sent).toHaveLength(0);
   }).pipe(Effect.provide(testLayer));
 });
 

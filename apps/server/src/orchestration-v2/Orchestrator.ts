@@ -11245,6 +11245,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         return yield* reject("A thread moves only while no turn runs or waits on it.");
       }
+      // ponytail: checks calls already in the adapter; a start still loading its provider can race this.
+      if (next === "departing") {
+        const { providerThreads } = yield* projectionStore
+          .getThreadRecords(command.threadId, ["providerThreads"])
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+            ),
+          );
+        for (const providerThread of providerThreads) {
+          if (providerThread.providerSessionId === null) continue;
+          const runtime = Option.getOrNull(
+            yield* providerSessions
+              .get(providerThread.providerSessionId)
+              .pipe(Effect.orElseSucceed(() => Option.none())),
+          );
+          if (
+            runtime?.hasActiveRealtimeVoice !== undefined &&
+            (yield* runtime.hasActiveRealtimeVoice(providerThread))
+          ) {
+            return yield* reject("A thread moves only while no voice call runs on it.");
+          }
+        }
+      }
       const now = yield* DateTime.now;
       if (command.acceptRequestId !== undefined) {
         const handoff = command.handoff;

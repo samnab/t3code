@@ -37,6 +37,7 @@ interface GoalLoopThreadState {
   readonly settledOverride: "settled" | "active" | null;
   readonly settledAt: unknown | null;
   readonly snoozedUntil?: unknown | null | undefined;
+  readonly handoff?: { readonly state: string } | null | undefined;
 }
 
 interface GoalLoopProjectionState {
@@ -92,7 +93,10 @@ export function canDriveGoalLoop<T extends GoalLoopThreadState>(
     thread.deletedAt === null &&
     thread.settledOverride !== "settled" &&
     thread.settledAt === null &&
-    thread.snoozedUntil == null
+    thread.snoozedUntil == null &&
+    // The orchestrator refuses sends on a thread moving or moved to another machine.
+    thread.handoff?.state !== "departing" &&
+    thread.handoff?.state !== "departed"
   );
 }
 
@@ -179,6 +183,9 @@ const make = Effect.fn("GoalLoopService.make")(function* (options: {
     const projection = yield* threads.getThreadProjection(thread.id);
     const plan = planGoalLoop(thread, projection);
     if (plan.type === "hold") return;
+    // The snapshot can be stale by now; a moved thread must not spend an iteration.
+    const latest = yield* threads.getThreadShell(thread.id);
+    if (latest === null || !canDriveGoalLoop(latest)) return;
 
     const loop = thread.goalLoop;
     if (plan.type === "update") {

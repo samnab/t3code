@@ -73,6 +73,10 @@ export const layer: Layer.Layer<
         ["providerThreads", "providerSessions", "runs", "contextHandoffs", "messages"],
         { messageRoles: ["user"] },
       );
+      // Matches the orchestrator's refusal of sends on a thread moving or moved to another machine.
+      const handoff = records.thread.handoff;
+      if (load && (handoff?.state === "departing" || handoff?.state === "departed"))
+        return yield* fail(threadId, `This thread moved to ${handoff.label}.`);
       const providerThread =
         source.providerThreadId === undefined
           ? (records.providerThreads.find(

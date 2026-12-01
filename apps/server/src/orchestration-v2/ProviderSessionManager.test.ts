@@ -8029,6 +8029,39 @@ it.effect("ProviderRealtimeVoiceServiceV2 starts voice on an unloaded thread wit
       });
       assert.isTrue(Exit.isSuccess(yield* startWithTargetRun("interrupted")));
       assert.equal(yield* Ref.get(voiceStarts), 4);
+
+      // A thread moving or moved to another machine takes no new voice call.
+      const moving = yield* projections.getThread(threadId);
+      for (const handoff of [
+        {
+          state: "departing" as const,
+          handoffId: "move:voice",
+          environmentId: EnvironmentId.make("environment:voice-target"),
+          label: "Other Mac",
+        },
+        {
+          state: "departed" as const,
+          handoffId: "move:voice",
+          environmentId: EnvironmentId.make("environment:voice-target"),
+          label: "Other Mac",
+          threadId: ThreadId.make("voice-moved-there"),
+        },
+      ]) {
+        yield* sink.write({
+          events: [
+            {
+              id: yield* ids.allocate.event({ threadId }),
+              threadId,
+              type: "thread.metadata-updated",
+              occurredAt: now,
+              payload: { ...moving!, handoff },
+            },
+          ],
+        });
+        const moved = yield* voice.start({ threadId, sdp: "offer" }).pipe(Effect.flip);
+        assert.isTrue(moved.refusedBeforeStart, handoff.state);
+      }
+      assert.equal(yield* Ref.get(voiceStarts), 4);
     }).pipe(
       Effect.provide(
         ProviderRealtimeVoiceService.layer.pipe(
