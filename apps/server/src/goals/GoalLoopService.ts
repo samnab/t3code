@@ -101,7 +101,7 @@ type GoalLoopPlan =
   | { readonly type: "send"; readonly advance: boolean; readonly key: string }
   | {
       readonly type: "update";
-      readonly state: "blocked" | "completed" | "capped";
+      readonly state: "blocked" | "completed";
       readonly key: string;
       readonly reason?: string;
     };
@@ -145,14 +145,6 @@ export function planGoalLoop(
   }
   if (signal?.kind === "blocked") {
     return { type: "update", state: "blocked", key: latestRun.id, reason: signal.reason };
-  }
-  if (loop.iterations >= loop.maxIterations) {
-    return {
-      type: "update",
-      state: "capped",
-      key: latestRun.id,
-      reason: `Reached ${loop.maxIterations} iterations.`,
-    };
   }
   return { type: "send", advance: true, key: latestRun.id };
 }
