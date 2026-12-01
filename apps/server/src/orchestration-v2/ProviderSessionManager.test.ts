@@ -536,6 +536,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly scopeCloseReached?: Deferred.Deferred<void>;
     readonly readRealtimeHistoryPage?: ProviderAdapter.ProviderAdapterV2SessionRuntime["readRealtimeHistoryPage"];
     readonly startRealtimeVoice?: ProviderAdapter.ProviderAdapterV2SessionRuntime["startRealtimeVoice"];
+    readonly stopRealtimeVoice?: ProviderAdapter.ProviderAdapterV2SessionRuntime["stopRealtimeVoice"];
     readonly scopeCloseGate?: Deferred.Deferred<void>;
     readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
   } = {},
@@ -658,6 +659,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           ...(options.startRealtimeVoice === undefined
             ? {}
             : { startRealtimeVoice: options.startRealtimeVoice }),
+          ...(options.stopRealtimeVoice === undefined
+            ? {}
+            : { stopRealtimeVoice: options.stopRealtimeVoice }),
           ...(options.hasPendingBackgroundWork === undefined
             ? {}
             : { hasPendingBackgroundWork: options.hasPendingBackgroundWork }),
@@ -749,6 +753,7 @@ function layerTest(input: {
   readonly hasActiveRealtimeVoice?: Effect.Effect<boolean>;
   readonly readRealtimeHistoryPage?: ProviderAdapter.ProviderAdapterV2SessionRuntime["readRealtimeHistoryPage"];
   readonly startRealtimeVoice?: ProviderAdapter.ProviderAdapterV2SessionRuntime["startRealtimeVoice"];
+  readonly stopRealtimeVoice?: ProviderAdapter.ProviderAdapterV2SessionRuntime["stopRealtimeVoice"];
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
   readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
   readonly backgroundTasksEndWithProcess?: boolean;
@@ -872,6 +877,9 @@ function layerTest(input: {
       ...(input.startRealtimeVoice === undefined
         ? {}
         : { startRealtimeVoice: input.startRealtimeVoice }),
+      ...(input.stopRealtimeVoice === undefined
+        ? {}
+        : { stopRealtimeVoice: input.stopRealtimeVoice }),
       ...(input.hasPendingBackgroundWork === undefined
         ? {}
         : { hasPendingBackgroundWork: input.hasPendingBackgroundWork }),
@@ -7871,6 +7879,8 @@ it.effect("ProviderRealtimeVoiceServiceV2 starts voice on an unloaded thread wit
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
     const voiceStarts = yield* Ref.make(0);
+    const voiceStops = yield* Ref.make<Array<string | undefined>>([]);
+    let duringVoiceStart: Effect.Effect<void> = Effect.void;
     yield* Effect.gen(function* () {
       const sink = yield* EventSink.EventSinkV2;
       const ids = yield* IdAllocator.IdAllocatorV2;
@@ -8030,8 +8040,37 @@ it.effect("ProviderRealtimeVoiceServiceV2 starts voice on an unloaded thread wit
       assert.isTrue(Exit.isSuccess(yield* startWithTargetRun("interrupted")));
       assert.equal(yield* Ref.get(voiceStarts), 4);
 
-      // A thread moving or moved to another machine takes no new voice call.
+      // A move that commits while the call registers ends that call.
       const moving = yield* projections.getThread(threadId);
+      duringVoiceStart = sink
+        .write({
+          events: [
+            {
+              id: yield* ids.allocate.event({ threadId }),
+              threadId,
+              type: "thread.metadata-updated",
+              occurredAt: now,
+              payload: {
+                ...moving!,
+                handoff: {
+                  state: "departing",
+                  handoffId: "move:voice",
+                  environmentId: EnvironmentId.make("environment:voice-target"),
+                  label: "Other Mac",
+                },
+              },
+            },
+          ],
+        })
+        .pipe(Effect.asVoid, Effect.orDie);
+      const raced = yield* voice
+        .start({ threadId, sdp: "offer", operationId: "voice:raced" })
+        .pipe(Effect.flip);
+      assert.isTrue(raced.refusedBeforeStart);
+      assert.deepEqual(yield* Ref.get(voiceStops), ["voice:raced"]);
+      assert.equal(yield* Ref.get(voiceStarts), 5);
+
+      // A thread moving or moved to another machine takes no new voice call.
       for (const handoff of [
         {
           state: "departing" as const,
@@ -8061,7 +8100,7 @@ it.effect("ProviderRealtimeVoiceServiceV2 starts voice on an unloaded thread wit
         const moved = yield* voice.start({ threadId, sdp: "offer" }).pipe(Effect.flip);
         assert.isTrue(moved.refusedBeforeStart, handoff.state);
       }
-      assert.equal(yield* Ref.get(voiceStarts), 4);
+      assert.equal(yield* Ref.get(voiceStarts), 5);
     }).pipe(
       Effect.provide(
         ProviderRealtimeVoiceService.layer.pipe(
@@ -8071,8 +8110,20 @@ it.effect("ProviderRealtimeVoiceServiceV2 starts voice on an unloaded thread wit
                 state,
                 idleTimeoutMs: 60_000,
                 startTurn: Effect.die("voice must not start a coding turn"),
-                startRealtimeVoice: () =>
-                  Ref.update(voiceStarts, (count) => count + 1).pipe(Effect.as({ sdp: "answer" })),
+                startRealtimeVoice: ({ operationId }) =>
+                  Effect.suspend(() => duringVoiceStart).pipe(
+                    Effect.andThen(Ref.update(voiceStarts, (count) => count + 1)),
+                    Effect.as({
+                      sdp: "answer",
+                      ...(operationId === undefined
+                        ? {}
+                        : { operationId, voiceSessionToken: `token:${operationId}` }),
+                    }),
+                  ),
+                stopRealtimeVoice: ({ operationId, voiceSessionToken }) =>
+                  Effect.sync(() => assert.equal(voiceSessionToken, `token:${operationId}`)).pipe(
+                    Effect.andThen(Ref.update(voiceStops, (stops) => [...stops, operationId])),
+                  ),
               }),
               RuntimePolicy.layer,
             ),

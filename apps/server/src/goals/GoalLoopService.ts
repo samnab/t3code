@@ -184,6 +184,8 @@ const make = Effect.fn("GoalLoopService.make")(function* (options: {
     const plan = planGoalLoop(thread, projection);
     if (plan.type === "hold") return;
     // The snapshot can be stale by now; a moved thread must not spend an iteration.
+    // ponytail: a move committing after this read can still spend one iteration on a refused
+    // send; the refusal records no receipt, so the next tick recovers. Lock the thread if it matters.
     const latest = yield* threads.getThreadShell(thread.id);
     if (latest === null || !canDriveGoalLoop(latest)) return;
 

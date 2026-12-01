@@ -2806,14 +2806,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           },
         });
 
+        const answer = {
+          type: "runtime-request.respond" as const,
+          commandId: CommandId.make("async-question-moving-answer"),
+          threadId,
+          requestId,
+          answers: { color: "Blue", sizes: [], note: "" },
+        };
         const error = yield* orchestrator
-          .dispatch({
-            type: "runtime-request.respond",
-            commandId: CommandId.make("async-question-moving-answer"),
-            threadId,
-            requestId,
-            answers: { color: "Blue", sizes: [], note: "" },
-          })
+          .dispatch(answer)
           .pipe(Effect.match({ onFailure: (error) => error, onSuccess: () => ({}) }));
         const { runs, runtimeRequests } = yield* orchestrator.getThreadProjection(threadId);
         assert.lengthOf(runs, 0);
@@ -2822,6 +2823,23 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           runtimeRequests.find((request) => request.id === requestId)?.status,
           "pending",
         );
+        if (state === "departed") return;
+        // A failed move leaves the thread here; a retry with the same command id goes through.
+        yield* orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make("async-question-moving-failed"),
+          threadId,
+          expected: "departing",
+          handoff: {
+            state: "failed",
+            handoffId: "test-move",
+            environmentId: EnvironmentId.make("box"),
+            label: "Box",
+            lastError: "Box went away.",
+          },
+        });
+        yield* orchestrator.dispatch(answer);
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 1);
       }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
