@@ -133,8 +133,11 @@ import Migration0118 from "./Migrations/118_WorkflowPools.ts";
 import Migration0119 from "./Migrations/119_WorkflowRunSubject.ts";
 import Migration0120 from "./Migrations/120_PeerLinkReachabilityErrors.ts";
 import Migration0121 from "./Migrations/121_AgentFeedbackErrorCode.ts";
-import Migration0122 from "./Migrations/122_AuthDesktopPairingSessionTtl.ts";
-import Migration0123 from "./Migrations/123_RealtimeVoiceHistoryResume.ts";
+import Migration0122 from "./Migrations/122_WorkflowOpenedRunReceipts.ts";
+import Migration0123 from "./Migrations/123_WorkflowRunTagIndex.ts";
+import Migration0124 from "./Migrations/124_PullRequestThreadIndex.ts";
+import Migration0125 from "./Migrations/125_AuthDesktopPairingSessionTtl.ts";
+import Migration0126 from "./Migrations/126_RealtimeVoiceHistoryResume.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -259,9 +262,12 @@ const migrationEntries = [
   [119, "WorkflowRunSubject", Migration0119],
   [120, "PeerLinkReachabilityErrors", Migration0120],
   [121, "AgentFeedbackErrorCode", Migration0121],
+  [122, "WorkflowOpenedRunReceipts", Migration0122],
+  [123, "WorkflowRunTagIndex", Migration0123],
+  [124, "PullRequestThreadIndex", Migration0124],
   // The ledger reconciler frees the ids used by older fork builds.
-  [122, "AuthDesktopPairingSessionTtl", Migration0122],
-  [123, "RealtimeVoiceHistoryResume", Migration0123],
+  [125, "AuthDesktopPairingSessionTtl", Migration0125],
+  [126, "RealtimeVoiceHistoryResume", Migration0126],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -359,8 +365,8 @@ const reconcileForkRenumber = Effect.fn("reconcileForkRenumber")(function* () {
   if (tables.length === 0) return;
   yield* sql`
     DELETE FROM effect_sql_migrations
-    WHERE (migration_id IN (69, 70, 73, 77, 80, 81, 93, 97, 99, 103, 120, 121) AND name = 'AuthDesktopPairingSessionTtl')
-      OR (migration_id IN (70, 71, 74, 78, 81, 82, 94, 98, 100, 104, 121, 122) AND name = 'RealtimeVoiceHistoryResume')
+    WHERE (migration_id IN (69, 70, 73, 77, 80, 81, 93, 97, 99, 103, 120, 121, 122) AND name = 'AuthDesktopPairingSessionTtl')
+      OR (migration_id IN (70, 71, 74, 78, 81, 82, 94, 98, 100, 104, 121, 122, 123) AND name = 'RealtimeVoiceHistoryResume')
   `;
 });
 

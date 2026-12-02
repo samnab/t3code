@@ -1,5 +1,7 @@
 import {
   defaultInstanceIdForDriver,
+  ProviderDriverKind,
+  providerInstanceConfigEnabledFlag,
   ProviderInstanceId,
   resolveProviderInstanceEnabled,
   type UsageAccessRequest,
@@ -37,11 +39,13 @@ import * as ServerSettings from "../serverSettings.ts";
 import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
 import type { ProviderDriver } from "@t3tools/provider-core/server/driver";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import type {
   ProviderUsageInstance,
   TranscriptUsageFormat,
   UsageRecord,
 } from "@t3tools/provider-core/server/usage";
+import { grokUsageFormat } from "./grokTranscriptUsage.ts";
 import {
   applyModelAlias,
   attributeWeeklyThreads,
@@ -124,6 +128,7 @@ const providerRateModels = new Map(
 const transcriptFormats = new Map(
   transcriptReaders.map(({ reader }) => [reader.provider, reader.format] as const),
 );
+transcriptFormats.set("grok", grokUsageFormat);
 
 interface TranscriptSource {
   readonly provider: UsageProviderKind;
@@ -459,20 +464,63 @@ export const make = Effect.gen(function* () {
     const dirs: Array<TranscriptSource> = [];
     const pending: Array<ScannedDir> = [];
     const seen = new Set<string>();
-    for (const { driver, reader } of transcriptReaders) {
-      const { provider, format } = reader;
-      const directories = yield* Effect.forEach(
-        yield* usageInstances(driver, settings),
-        (instance) =>
-          reader
-            .directories(instance, { awaitRefresh })
-            .pipe(
-              Effect.map((found) =>
-                found.map((entry) => ({ ...entry, instanceId: instance.instanceId })),
+    const sources = yield* Effect.forEach(transcriptReaders, ({ driver, reader }) =>
+      Effect.gen(function* () {
+        const directories = yield* Effect.forEach(
+          yield* usageInstances(driver, settings),
+          (instance) =>
+            reader
+              .directories(instance, { awaitRefresh })
+              .pipe(
+                Effect.map((found) =>
+                  found.map((entry) => ({ ...entry, instanceId: instance.instanceId })),
+                ),
               ),
+        );
+        return {
+          provider: reader.provider,
+          driver: driver.driverKind,
+          format: reader.format,
+          directories: directories.flat(),
+        };
+      }),
+    );
+    // The retired ACP driver still has transcripts on disk. Honor existing usage grants.
+    const grokDirectories = yield* Effect.forEach(
+      Object.entries(settings.providerInstances).filter(
+        ([, instance]) =>
+          instance.driver === "grok" &&
+          instance.usageAccess === "allowed" &&
+          instance.enabled !== false &&
+          providerInstanceConfigEnabledFlag(instance.config) !== false &&
+          (instance.enabled === true ||
+            providerInstanceConfigEnabledFlag(instance.config) === true),
+      ),
+      ([id, instance]) =>
+        Effect.gen(function* () {
+          const environment = yield* mergeProviderInstanceEnvironment(
+            instance.environment?.filter(({ name }) => name.toUpperCase() === "GROK_HOME"),
+            hostEnvironment,
+          );
+          const home = yield* HostProcess.HomeDirectory;
+          return {
+            dir: path.resolve(
+              expandHomePath(environment.GROK_HOME?.trim() || path.join(home, ".grok"), home),
+              "sessions",
             ),
-      );
-      for (const { dir: directory, fileName, refreshing, instanceId } of directories.flat()) {
+            fileName: "updates.jsonl",
+            instanceId: ProviderInstanceId.make(id),
+          };
+        }),
+    );
+    sources.push({
+      provider: "grok",
+      driver: ProviderDriverKind.make("grok"),
+      format: grokUsageFormat,
+      directories: grokDirectories,
+    });
+    for (const { provider, driver, format, directories } of sources) {
+      for (const { dir: directory, fileName, refreshing, instanceId } of directories) {
         if (refreshing) {
           const key = `${provider}\0${directory}`;
           if (seen.has(key)) continue;
@@ -515,7 +563,7 @@ export const make = Effect.gen(function* () {
         const sourceId = yield* physicalSourceId(dir);
         dirs.push({
           provider,
-          driver: driver.driverKind,
+          driver,
           instanceIds: [instanceId],
           format,
           dir,
